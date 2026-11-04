@@ -1,0 +1,635 @@
+"""
+Pesantren AI System - Presensi Santri Endpoints
+AI engine attendance recording, manual teacher entry, instant parent notifications, and recap.
+"""
+from datetime import date, datetime, time
+from typing import Optional, List
+from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func, and_, or_
+from sqlalchemy.orm import joinedload
+from loguru import logger
+
+from app.core.database import get_db
+from app.core.security import allow_admin, allow_admin_guru, allow_all
+from app.core.config import settings
+from app.models.models import (
+    AbsensiSantri, Santri, Kelas, KameraCCTV, Wali, Guru, Jadwal,
+    StatusKehadiran, Notifikasi, NotifikasiTipe, User, AuditLog,
+    RecognitionEvent,
+)
+from app.schemas.schemas import (
+    AbsensiSantriResponse, AbsensiSantriCreateRequest,
+    AbsensiSantriManualRequest, AbsensiSantriUpdateStatusRequest, BaseResponse,
+    RecognitionEventResponse,
+)
+
+router = APIRouter()
+
+
+def build_absensi_response(a: AbsensiSantri) -> AbsensiSantriResponse:
+    """Format AbsensiSantri model with joined santri, kelas, and kamera info."""
+    resp = AbsensiSantriResponse.model_validate(a)
+    if a.santri:
+        resp.santri_nama = a.santri.nama_lengkap
+        resp.santri_nis = a.santri.nis
+        if a.santri.kelas:
+            resp.kelas_nama = a.santri.kelas.nama_kelas
+    if a.kamera:
+        resp.lokasi_kamera = a.kamera.lokasi
+    return resp
+
+
+@router.get("/", response_model=dict)
+@router.get("/riwayat", response_model=dict)
+async def list_presensi_santri(
+    page: int = Query(1, ge=1, description="Nomor halaman"),
+    per_page: int = Query(20, ge=1, le=100, description="Jumlah data per halaman"),
+    tanggal: Optional[date] = Query(None, description="Filter tanggal spesifik"),
+    tanggal_mulai: Optional[date] = Query(None, description="Filter rentang tanggal awal"),
+    tanggal_selesai: Optional[date] = Query(None, description="Filter rentang tanggal akhir"),
+    kelas_id: Optional[int] = Query(None, description="Filter ID Kelas"),
+    santri_id: Optional[int] = Query(None, description="Filter ID Santri"),
+    status: Optional[str] = Query(None, description="Filter status kehadiran"),
+    payload: dict = Depends(allow_all),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Daftar riwayat presensi santri dengan penyaringan berbasis peran (RBAC):
+    - Admin: Seluruh data / seluruh kelas.
+    - Guru: HANYA melihat data pada kelas dan jadwal yang benar-benar diajarnya.
+    - Santri: Otomatis dibatasi HANYA melihat data kehadiran dirinya sendiri.
+    - Wali Santri: Otomatis dibatasi HANYA melihat data kehadiran anak asuhnya.
+    """
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
+
+    query = (
+        select(AbsensiSantri)
+        .options(
+            joinedload(AbsensiSantri.santri).joinedload(Santri.kelas),
+            joinedload(AbsensiSantri.kamera),
+        )
+    )
+
+    # Proteksi hak akses per Role
+    if role in ("guru", "dewan_guru"):
+        g = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
+        if not g:
+            return {"success": True, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
+        guru_kelas_ids = (await db.execute(select(Jadwal.kelas_id).where(Jadwal.guru_id == g.id))).scalars().all()
+        if not guru_kelas_ids:
+            return {"success": True, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
+        
+        if kelas_id is not None:
+            if kelas_id not in guru_kelas_ids:
+                raise HTTPException(status_code=403, detail="Anda hanya berhak melihat presensi kelas yang Anda ampu.")
+            query = query.where(AbsensiSantri.kelas_id == kelas_id)
+        else:
+            query = query.where(AbsensiSantri.kelas_id.in_(guru_kelas_ids))
+    elif role in ("wali", "wali_santri"):
+        wali_records = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalars().all()
+        child_ids = [w.santri_id for w in wali_records if w.santri_id]
+        if not child_ids:
+            return {
+                "success": True,
+                "data": [],
+                "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0},
+            }
+        query = query.where(AbsensiSantri.santri_id.in_(child_ids))
+    elif role in ("santri", "santri_putra", "santri_putri"):
+        santri_obj = (await db.execute(select(Santri).where(Santri.user_id == user_id))).scalar_one_or_none()
+        if not santri_obj:
+            user_obj = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+            if user_obj:
+                santri_obj = (await db.execute(select(Santri).where(func.lower(Santri.nis) == user_obj.username.lower()))).scalar_one_or_none()
+        if not santri_obj:
+            return {
+                "success": True,
+                "data": [],
+                "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0},
+            }
+        query = query.where(AbsensiSantri.santri_id == santri_obj.id)
+    elif role != "admin":
+        raise HTTPException(status_code=403, detail="Akses ditolak untuk role ini")
+
+    # Filter tanggal
+    if tanggal:
+        query = query.where(AbsensiSantri.tanggal == tanggal)
+    if tanggal_mulai:
+        query = query.where(AbsensiSantri.tanggal >= tanggal_mulai)
+    if tanggal_selesai:
+        query = query.where(AbsensiSantri.tanggal <= tanggal_selesai)
+
+    # Filter entitas (untuk admin atau filter lanjutan)
+    if role == "admin" and kelas_id is not None:
+        query = query.where(AbsensiSantri.kelas_id == kelas_id)
+    if santri_id is not None:
+        query = query.where(AbsensiSantri.santri_id == santri_id)
+    if status:
+        try:
+            query = query.where(AbsensiSantri.status == StatusKehadiran(status.lower()))
+        except ValueError:
+            pass
+
+    # Count total
+    count_query = select(func.count()).select_from(query.subquery())
+    total = (await db.execute(count_query)).scalar() or 0
+
+    query = query.order_by(AbsensiSantri.tanggal.desc(), AbsensiSantri.waktu_masuk.desc()).offset((page - 1) * per_page).limit(per_page)
+    result = await db.execute(query)
+    items = result.scalars().all()
+
+    responses = [build_absensi_response(a) for a in items]
+
+    return {
+        "success": True,
+        "data": responses,
+        "pagination": {
+            "total": total,
+            "page": page,
+            "per_page": per_page,
+            "pages": (total + per_page - 1) // per_page if total else 0,
+        },
+    }
+
+
+@router.post("/", response_model=AbsensiSantriResponse, status_code=status.HTTP_201_CREATED)
+async def record_ai_attendance(
+    req: AbsensiSantriCreateRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Endpoint Ingest Presensi Otomatis oleh AI Engine (YOLOv8 + Deep SORT + ArcFace).
+    - Menghitung status (hadir vs terlambat) secara otomatis.
+    - Idempoten: Mencegah duplikasi data per tanggal hari ini.
+    - Mengirimkan NOTIFIKASI INSTAN ke akun Wali Santri anak bersangkutan.
+    - Mencatat peristiwa ke Audit Log.
+    """
+    # 1. Validasi santri
+    santri = (
+        await db.execute(
+            select(Santri).options(joinedload(Santri.kelas)).where(Santri.id == req.santri_id)
+        )
+    ).scalar_one_or_none()
+    if not santri:
+        raise HTTPException(status_code=404, detail="Santri tidak ditemukan")
+
+    today = date.today()
+    now_dt = datetime.now()
+
+    # 2. Ambil info kamera jika ada
+    lokasi_kamera = req.lokasi_kamera
+    if req.kamera_id and not lokasi_kamera:
+        kamera = (await db.execute(select(KameraCCTV).where(KameraCCTV.id == req.kamera_id))).scalar_one_or_none()
+        if kamera:
+            lokasi_kamera = kamera.lokasi
+
+    track_id_val = req.track_id or f"TRK-{santri.id}"
+
+    # 3. Cek apakah sudah pernah tercatat hari ini
+    existing = (
+        await db.execute(
+            select(AbsensiSantri)
+            .options(
+                joinedload(AbsensiSantri.santri).joinedload(Santri.kelas),
+                joinedload(AbsensiSantri.kamera),
+            )
+            .where(
+                AbsensiSantri.santri_id == req.santri_id,
+                AbsensiSantri.tanggal == today,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if existing:
+        # Rekam peristiwa AI recheck / checkout ke recognition_events
+        ev_type = "recheck"
+        delta_sec = (now_dt - existing.waktu_masuk).total_seconds() if existing.waktu_masuk else 0
+
+        # Jika sudah lewat minimal 15 menit dan belum check-out, catat waktu kepulangan
+        if delta_sec >= 900 and not existing.waktu_keluar:
+            existing.waktu_keluar = now_dt
+            ev_type = "attendance_out"
+
+            # Kirim Notifikasi Kepulangan ke Wali Santri
+            waktu_keluar_str = now_dt.strftime("%H:%M")
+            wali_records = (await db.execute(select(Wali).where(Wali.santri_id == santri.id))).scalars().all()
+            for w in wali_records:
+                notif = Notifikasi(
+                    user_id=w.user_id,
+                    tipe=NotifikasiTipe.ANAK_PULANG,
+                    judul="Anak Pulang / Check-Out",
+                    pesan=(
+                        f"Ananda {santri.nama_lengkap} telah terdeteksi meninggalkan area KBM/pondok "
+                        f"pada pukul {waktu_keluar_str} WIB melalui AI CCTV."
+                    ),
+                    data_json={
+                        "santri_id": santri.id,
+                        "absensi_id": existing.id,
+                        "waktu": waktu_keluar_str,
+                        "similarity_score": req.similarity_score,
+                    },
+                )
+                db.add(notif)
+            logger.info(f"AI Attendance updated checkout: Santri ID {santri.id} at {now_dt}")
+
+        rec_event = RecognitionEvent(
+            santri_id=santri.id,
+            track_id=track_id_val,
+            kamera_id=req.kamera_id,
+            confidence_score=req.confidence_score,
+            similarity_score=req.similarity_score,
+            is_matched=True,
+            event_type=ev_type,
+            lokasi_kamera=lokasi_kamera,
+            created_at=now_dt,
+        )
+        db.add(rec_event)
+        await db.flush()
+
+        return build_absensi_response(existing)
+
+    # 4. Tentukan status tepat waktu vs terlambat
+    toleransi_parts = [int(p) for p in settings.JAM_MASUK_TOLERANSI.split(":")]
+    toleransi_time = time(toleransi_parts[0], toleransi_parts[1], toleransi_parts[2] if len(toleransi_parts) > 2 else 0)
+    
+    current_time = now_dt.time()
+    attendance_status = StatusKehadiran.TERLAMBAT if current_time > toleransi_time else StatusKehadiran.HADIR
+
+    # 5. Buat entri presensi baru
+    absensi = AbsensiSantri(
+        santri_id=santri.id,
+        kelas_id=santri.kelas_id,
+        kamera_id=req.kamera_id,
+        tanggal=today,
+        waktu_masuk=now_dt,
+        status=attendance_status,
+        confidence_score=req.confidence_score,
+        similarity_score=req.similarity_score,
+        lokasi_kamera=lokasi_kamera,
+    )
+    db.add(absensi)
+
+    # 6. Catat peristiwa pengenalan ke recognition_events
+    rec_event = RecognitionEvent(
+        santri_id=santri.id,
+        track_id=track_id_val,
+        kamera_id=req.kamera_id,
+        confidence_score=req.confidence_score,
+        similarity_score=req.similarity_score,
+        is_matched=True,
+        event_type="attendance_in",
+        lokasi_kamera=lokasi_kamera,
+        created_at=now_dt,
+    )
+    db.add(rec_event)
+    await db.flush()
+
+    # 7. PENGIRIMAN NOTIFIKASI INSTAN KE WALI SANTRI
+    kelas_nama = santri.kelas.nama_kelas if santri.kelas else "Santri"
+    status_label = "Tepat Waktu" if attendance_status == StatusKehadiran.HADIR else "Terlambat"
+    waktu_str = now_dt.strftime("%H:%M")
+
+    wali_records = (await db.execute(select(Wali).where(Wali.santri_id == santri.id))).scalars().all()
+    for w in wali_records:
+        notif = Notifikasi(
+            user_id=w.user_id,
+            tipe=NotifikasiTipe.ANAK_MASUK,
+            judul=f"Anak Hadir ({status_label})",
+            pesan=(
+                f"Alhamdulillah, ananda {santri.nama_lengkap} ({kelas_nama}) telah terdeteksi hadir "
+                f"melalui AI CCTV pada pukul {waktu_str} WIB (Status: {status_label})."
+            ),
+            data_json={
+                "santri_id": santri.id,
+                "absensi_id": absensi.id,
+                "waktu": waktu_str,
+                "status": attendance_status.value,
+                "confidence_score": req.confidence_score,
+                "similarity_score": req.similarity_score,
+            },
+        )
+        db.add(notif)
+
+    # 8. Audit Log
+    db.add(AuditLog(
+        action="AI_ABSENSI_SANTRI",
+        entity_type="absensi_santri",
+        entity_id=absensi.id,
+        detail=(
+            f"AI mendeteksi kehadiran {santri.nama_lengkap} (NIS: {santri.nis}) "
+            f"dengan skor kesamaan {req.similarity_score or 0:.2f}. Status: {attendance_status.value}"
+        ),
+    ))
+
+    logger.info(f"AI Attendance logged: Santri {santri.nama_lengkap} ({attendance_status.value})")
+
+    # Reload with joined relations
+    reloaded = (
+        await db.execute(
+            select(AbsensiSantri)
+            .options(
+                joinedload(AbsensiSantri.santri).joinedload(Santri.kelas),
+                joinedload(AbsensiSantri.kamera),
+            )
+            .where(AbsensiSantri.id == absensi.id)
+        )
+    ).scalar_one()
+
+    return build_absensi_response(reloaded)
+
+
+@router.post("/manual", response_model=AbsensiSantriResponse)
+async def record_manual_attendance(
+    req: AbsensiSantriManualRequest,
+    payload: dict = Depends(allow_admin_guru),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Pencatatan / pembaruan presensi santri secara manual oleh Guru atau Admin.
+    (Misal: Santri Izin, Sakit, atau Alpa/Tidak Hadir).
+    """
+    santri = (
+        await db.execute(
+            select(Santri).options(joinedload(Santri.kelas)).where(Santri.id == req.santri_id)
+        )
+    ).scalar_one_or_none()
+    if not santri:
+        raise HTTPException(status_code=404, detail="Santri tidak ditemukan")
+
+    target_date = req.tanggal or date.today()
+    target_status = StatusKehadiran(req.status.lower())
+
+    # Cek apakah sudah ada rekaman pada tanggal tersebut
+    existing = (
+        await db.execute(
+            select(AbsensiSantri).where(
+                AbsensiSantri.santri_id == req.santri_id,
+                AbsensiSantri.tanggal == target_date,
+            )
+        )
+    ).scalar_one_or_none()
+
+    caller_role = (payload.get("role") or "").lower()
+    caller_id = int(payload["sub"])
+    now_dt = datetime.now()
+
+    # Batasan ketat: Guru HANYA BISA mengabsen manual pada kelas yang diampu
+    if caller_role in ("guru", "dewan_guru"):
+        g = (await db.execute(select(Guru).where(Guru.user_id == caller_id))).scalar_one_or_none()
+        if not g:
+            raise HTTPException(status_code=403, detail="Profil guru pengampu tidak ditemukan")
+        guru_kelas_ids = (await db.execute(select(Jadwal.kelas_id).where(Jadwal.guru_id == g.id))).scalars().all()
+        if not santri.kelas_id or santri.kelas_id not in guru_kelas_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Guru hanya berhak mengabsen atau mengoreksi presensi pada kelas yang diampu."
+            )
+
+    if existing:
+        existing.status = target_status
+        existing.catatan = req.catatan
+        if target_status in (StatusKehadiran.HADIR, StatusKehadiran.TERLAMBAT) and not existing.waktu_masuk:
+            existing.waktu_masuk = now_dt
+        absensi = existing
+    else:
+        absensi = AbsensiSantri(
+            santri_id=santri.id,
+            kelas_id=santri.kelas_id,
+            tanggal=target_date,
+            waktu_masuk=now_dt if target_status in (StatusKehadiran.HADIR, StatusKehadiran.TERLAMBAT) else None,
+            status=target_status,
+            catatan=req.catatan,
+        )
+        db.add(absensi)
+
+    await db.flush()
+
+    # Beri notifikasi ke wali jika status sakit, izin, atau tidak hadir
+    if target_status in (StatusKehadiran.SAKIT, StatusKehadiran.IZIN, StatusKehadiran.TIDAK_HADIR):
+        wali_records = (await db.execute(select(Wali).where(Wali.santri_id == santri.id))).scalars().all()
+        for w in wali_records:
+            db.add(Notifikasi(
+                user_id=w.user_id,
+                tipe=NotifikasiTipe.ABSENSI,
+                judul=f"Update Status Kehadiran Ananda: {target_status.value.upper()}",
+                pesan=f"Status kehadiran {santri.nama_lengkap} pada {target_date.strftime('%d-%m-%Y')} dicatat sebagai '{target_status.value}'. Catatan: {req.catatan or '-'}",
+                data_json={"santri_id": santri.id, "status": target_status.value, "tanggal": str(target_date)},
+            ))
+
+    # Audit log
+    db.add(AuditLog(
+        user_id=caller_id,
+        action="MANUAL_ABSENSI_SANTRI",
+        entity_type="absensi_santri",
+        entity_id=absensi.id,
+        detail=f"User {caller_id} mencatat manual santri {santri.nama_lengkap} status: {target_status.value} ({target_date})",
+    ))
+
+    # Reload
+    reloaded = (
+        await db.execute(
+            select(AbsensiSantri)
+            .options(
+                joinedload(AbsensiSantri.santri).joinedload(Santri.kelas),
+                joinedload(AbsensiSantri.kamera),
+            )
+            .where(AbsensiSantri.id == absensi.id)
+        )
+    ).scalar_one()
+
+    return build_absensi_response(reloaded)
+
+
+@router.get("/rekap", response_model=dict)
+async def get_rekap_presensi_santri(
+    tanggal: Optional[date] = Query(None, description="Tanggal rekap (default hari ini)"),
+    kelas_id: Optional[int] = Query(None, description="Filter kelas tertentu"),
+    payload: dict = Depends(allow_admin_guru),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Rekapitulasi statistik kehadiran santri per hari/kelas.
+    Dapat diakses oleh: Admin & Guru.
+    """
+    target_date = tanggal or date.today()
+
+    # Base query santri aktif
+    santri_query = select(Santri).where(Santri.is_active == True)
+    if kelas_id is not None:
+        santri_query = santri_query.where(Santri.kelas_id == kelas_id)
+
+    total_santri = (await db.execute(select(func.count()).select_from(santri_query.subquery()))).scalar() or 0
+
+    # Query absensi pada tanggal tersebut
+    abs_query = select(AbsensiSantri).where(AbsensiSantri.tanggal == target_date)
+    if kelas_id is not None:
+        abs_query = abs_query.where(AbsensiSantri.kelas_id == kelas_id)
+
+    records = (await db.execute(abs_query)).scalars().all()
+
+    hadir_count = sum(1 for r in records if r.status == StatusKehadiran.HADIR)
+    terlambat_count = sum(1 for r in records if r.status == StatusKehadiran.TERLAMBAT)
+    izin_count = sum(1 for r in records if r.status == StatusKehadiran.IZIN)
+    sakit_count = sum(1 for r in records if r.status == StatusKehadiran.SAKIT)
+    alpa_recorded = sum(1 for r in records if r.status == StatusKehadiran.TIDAK_HADIR)
+
+    # Santri yang belum ada catatannya dianggap belum hadir / alpa
+    belum_tercatat = max(0, total_santri - len(records))
+    total_tidak_hadir = alpa_recorded + belum_tercatat
+
+    total_masuk = hadir_count + terlambat_count
+    persentase = round((total_masuk / total_santri * 100), 1) if total_santri > 0 else 0.0
+
+    return {
+        "success": True,
+        "tanggal": target_date,
+        "kelas_id": kelas_id,
+        "total_santri": total_santri,
+        "hadir": hadir_count,
+        "terlambat": terlambat_count,
+        "izin": izin_count,
+        "sakit": sakit_count,
+        "tidak_hadir": total_tidak_hadir,
+        "total_kehadiran": total_masuk,
+        "persentase_kehadiran": persentase,
+    }
+
+
+@router.put("/{absensi_id}/status", response_model=BaseResponse)
+async def update_attendance_status(
+    absensi_id: int,
+    req: AbsensiSantriUpdateStatusRequest,
+    payload: dict = Depends(allow_admin_guru),
+    db: AsyncSession = Depends(get_db),
+):
+    """Perbarui status absensi santri (Admin & Guru)."""
+    result = await db.execute(select(AbsensiSantri).where(AbsensiSantri.id == absensi_id))
+    absensi = result.scalar_one_or_none()
+    if not absensi:
+        raise HTTPException(status_code=404, detail="Data absensi tidak ditemukan")
+
+    caller_role = (payload.get("role") or "").lower()
+    caller_id = int(payload["sub"])
+
+    # Batasan ketat: Guru hanya boleh mengubah status presensi pada kelas yang diampu
+    if caller_role in ("guru", "dewan_guru"):
+        g = (await db.execute(select(Guru).where(Guru.user_id == caller_id))).scalar_one_or_none()
+        if not g:
+            raise HTTPException(status_code=403, detail="Profil guru pengampu tidak ditemukan")
+        guru_kelas_ids = (await db.execute(select(Jadwal.kelas_id).where(Jadwal.guru_id == g.id))).scalars().all()
+        if not absensi.kelas_id or absensi.kelas_id not in guru_kelas_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Guru hanya berhak mengubah status absensi pada kelas yang diampu."
+            )
+
+    absensi.status = StatusKehadiran(req.status.lower())
+    if req.catatan is not None:
+        absensi.catatan = req.catatan
+
+    db.add(AuditLog(
+        user_id=caller_id,
+        action="UPDATE_STATUS_ABSENSI_SANTRI",
+        entity_type="absensi_santri",
+        entity_id=absensi.id,
+        detail=f"User {caller_id} mengubah status absensi ID {absensi_id} menjadi {req.status}",
+    ))
+
+    return BaseResponse(message="Status absensi berhasil diperbarui")
+
+
+class UnrecognizedEventRequest(BaseModel):
+    track_id: Optional[str] = None
+    kamera_id: Optional[int] = None
+    confidence_score: Optional[float] = None
+    similarity_score: Optional[float] = None
+    lokasi_kamera: Optional[str] = None
+    snapshot_path: Optional[str] = None
+
+
+@router.post("/unrecognized", response_model=BaseResponse)
+async def record_unrecognized_event(
+    req: UnrecognizedEventRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Mencatat deteksi wajah tidak dikenal (unknown face / below similarity threshold) ke recognition_events."""
+    rec_event = RecognitionEvent(
+        santri_id=None,
+        track_id=req.track_id or "TRK-UNKNOWN",
+        kamera_id=req.kamera_id,
+        confidence_score=req.confidence_score,
+        similarity_score=req.similarity_score,
+        is_matched=False,
+        event_type="unknown",
+        lokasi_kamera=req.lokasi_kamera,
+        snapshot_path=req.snapshot_path,
+        created_at=datetime.now(),
+    )
+    db.add(rec_event)
+    await db.commit()
+    return BaseResponse(message="Peristiwa unknown face berhasil dicatat ke recognition_events")
+
+
+@router.get("/recognition-events", response_model=dict)
+async def list_recognition_events(
+    page: int = Query(1, ge=1),
+    per_page: int = Query(20, ge=1, le=100),
+    is_matched: Optional[bool] = Query(None),
+    payload: dict = Depends(allow_all),
+    db: AsyncSession = Depends(get_db),
+):
+    """Daftar rekaman deteksi biometrik & pelacakan AI CCTV (recognition_events)."""
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
+    stmt = select(RecognitionEvent).options(
+        joinedload(RecognitionEvent.santri),
+        joinedload(RecognitionEvent.kamera),
+    )
+    if role in ("wali", "wali_santri"):
+        wali_records = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalars().all()
+        child_ids = [w.santri_id for w in wali_records if w.santri_id]
+        stmt = stmt.where(RecognitionEvent.santri_id.in_(child_ids))
+    elif role in ("santri", "santri_putra", "santri_putri"):
+        santri_obj = (await db.execute(select(Santri).where(Santri.user_id == user_id))).scalar_one_or_none()
+        if santri_obj:
+            stmt = stmt.where(RecognitionEvent.santri_id == santri_obj.id)
+    if is_matched is not None:
+        stmt = stmt.where(RecognitionEvent.is_matched == is_matched)
+
+    count_stmt = select(func.count()).select_from(stmt.subquery())
+    total = (await db.execute(count_stmt)).scalar() or 0
+
+    stmt = stmt.order_by(RecognitionEvent.created_at.desc()).offset((page - 1) * per_page).limit(per_page)
+    items = (await db.execute(stmt)).scalars().all()
+
+    data = []
+    for it in items:
+        data.append({
+            "id": it.id,
+            "santri_id": it.santri_id,
+            "santri_nama": it.santri.nama_lengkap if it.santri else "Wajah Tidak Dikenal (Unknown)",
+            "santri_nis": it.santri.nis if it.santri else None,
+            "track_id": it.track_id,
+            "kamera_id": it.kamera_id,
+            "lokasi_kamera": it.lokasi_kamera or (it.kamera.lokasi if it.kamera else "-"),
+            "confidence_score": it.confidence_score,
+            "similarity_score": it.similarity_score,
+            "is_matched": it.is_matched,
+            "event_type": it.event_type,
+            "snapshot_path": it.snapshot_path,
+            "created_at": it.created_at,
+        })
+
+    return {
+        "success": True,
+        "data": data,
+        "pagination": {
+            "total": total,
+            "page": page,
+            "per_page": per_page,
+            "pages": (total + per_page - 1) // per_page if total else 0,
+        },
+    }
