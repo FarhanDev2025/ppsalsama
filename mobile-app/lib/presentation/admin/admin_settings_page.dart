@@ -1,7 +1,9 @@
 // lib/presentation/admin/admin_settings_page.dart
 // Pengaturan Sistem AI, Geofence GPS, dan Operasional Presensi Pesantren
 
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../widgets/common/pesantren_app_bar.dart';
@@ -14,6 +16,8 @@ class AdminSettingsPage extends StatefulWidget {
 }
 
 class _AdminSettingsPageState extends State<AdminSettingsPage> {
+  static const String _prefsKey = 'admin_local_ui_settings_v1';
+
   // ArcFace AI
   double _arcfaceThreshold = 0.55;
   double _arcfaceMinHits = 2.0;
@@ -25,8 +29,8 @@ class _AdminSettingsPageState extends State<AdminSettingsPage> {
 
   // GPS Geofence
   double _geofenceRadius = AppConstants.geofenceRadiusDefault;
-  double _geofenceLat = AppConstants.pesantrenLat;
-  double _geofenceLng = AppConstants.pesantrenLng;
+  final double _geofenceLat = AppConstants.pesantrenLat;
+  final double _geofenceLng = AppConstants.pesantrenLng;
   double _toleransiGuru = 15.0; // menit
 
   // Notifications
@@ -35,21 +39,70 @@ class _AdminSettingsPageState extends State<AdminSettingsPage> {
 
   bool _isSaving = false;
 
-  void _saveSettings() async {
-    setState(() => _isSaving = true);
-    await Future.delayed(const Duration(milliseconds: 600));
-    if (!mounted) return;
-    setState(() => _isSaving = false);
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Pengaturan sistem berhasil disimpan dan diterapkan.'),
-        backgroundColor: AppColors.emerald700,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+  @override
+  void initState() {
+    super.initState();
+    _loadLocalPrefs();
   }
 
-  void _resetDefaults() {
+  Future<void> _loadLocalPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefsKey);
+      if (raw == null || raw.isEmpty) return;
+      final data = jsonDecode(raw) as Map<String, dynamic>;
+      if (!mounted) return;
+      setState(() {
+        _arcfaceThreshold = (data['arcfaceThreshold'] as num?)?.toDouble() ?? _arcfaceThreshold;
+        _arcfaceMinHits = (data['arcfaceMinHits'] as num?)?.toDouble() ?? _arcfaceMinHits;
+        _arcfaceCooldownTrack = (data['arcfaceCooldownTrack'] as num?)?.toDouble() ?? _arcfaceCooldownTrack;
+        _yoloConfidence = (data['yoloConfidence'] as num?)?.toDouble() ?? _yoloConfidence;
+        _yoloSkipFrame = (data['yoloSkipFrame'] as num?)?.toDouble() ?? _yoloSkipFrame;
+        _geofenceRadius = (data['geofenceRadius'] as num?)?.toDouble() ?? _geofenceRadius;
+        _toleransiGuru = (data['toleransiGuru'] as num?)?.toDouble() ?? _toleransiGuru;
+        _notifWhatsappEnabled = (data['notifWhatsappEnabled'] as bool?) ?? _notifWhatsappEnabled;
+        _notifPushEnabled = (data['notifPushEnabled'] as bool?) ?? _notifPushEnabled;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveSettings() async {
+    setState(() => _isSaving = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _prefsKey,
+        jsonEncode({
+          'arcfaceThreshold': _arcfaceThreshold,
+          'arcfaceMinHits': _arcfaceMinHits,
+          'arcfaceCooldownTrack': _arcfaceCooldownTrack,
+          'yoloConfidence': _yoloConfidence,
+          'yoloSkipFrame': _yoloSkipFrame,
+          'geofenceRadius': _geofenceRadius,
+          'toleransiGuru': _toleransiGuru,
+          'notifWhatsappEnabled': _notifWhatsappEnabled,
+          'notifPushEnabled': _notifPushEnabled,
+        }),
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Preferensi lokal perangkat disimpan (parameter AI inti tetap dikunci di Backend/CV Lab).'),
+          backgroundColor: AppColors.emerald700,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
+  }
+
+  Future<void> _resetDefaults() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(_prefsKey);
+    } catch (_) {}
+    if (!mounted) return;
     setState(() {
       _arcfaceThreshold = 0.55;
       _arcfaceMinHits = 2.0;
@@ -63,7 +116,7 @@ class _AdminSettingsPageState extends State<AdminSettingsPage> {
     });
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('Pengaturan dikembalikan ke nilai default pabrik.'),
+        content: Text('Preferensi dikembalikan ke nilai default.'),
         backgroundColor: AppColors.gold700,
       ),
     );
@@ -135,7 +188,31 @@ class _AdminSettingsPageState extends State<AdminSettingsPage> {
               ),
             ),
 
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
+
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEFF6FF),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFBFDBFE)),
+              ),
+              child: const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.info_outline, color: Color(0xFF2563EB), size: 18),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Parameter AI inti (YOLOv8n-face, Deep SORT, ArcFace) dikunci di sisi Backend/CV Lab. Halaman ini menyimpan preferensi tampilan lokal perangkat.',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF1E3A8A), height: 1.35),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 16),
 
             // ── 1. Threshold ArcFace AI
             _buildSectionHeader(Icons.face_retouching_natural, 'Threshold Pengenalan Wajah (ArcFace AI)'),
@@ -334,7 +411,7 @@ class _AdminSettingsPageState extends State<AdminSettingsPage> {
                       )
                     : const Icon(Icons.save, size: 20),
                 label: Text(
-                  _isSaving ? 'Menyimpan...' : 'Simpan Semua Pengaturan',
+                  _isSaving ? 'Menyimpan...' : 'Simpan Preferensi Lokal',
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                 ),
               ),

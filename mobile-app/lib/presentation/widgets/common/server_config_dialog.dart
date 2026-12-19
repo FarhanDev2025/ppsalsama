@@ -147,7 +147,7 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
               const SizedBox(height: 16),
 
               const Text(
-                'IP Address Laptop (Wi-Fi):',
+                'Host / IP Server Backend:',
                 style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textMain),
               ),
               const SizedBox(height: 6),
