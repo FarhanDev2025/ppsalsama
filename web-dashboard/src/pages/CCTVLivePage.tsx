@@ -16,6 +16,43 @@ import {
 import { api, getApiBaseUrl } from '../services/api';
 import type { KameraCCTV, ApiResponse, PresensiRecord } from '../types';
 
+const formatWaktuDeteksi = (rawWaktu?: string | null, rawTanggal?: string | null): string => {
+  const candidate = (rawWaktu || '').trim() || (rawTanggal || '').trim();
+  if (!candidate) return '-';
+
+  const parsed = new Date(candidate);
+  if (Number.isNaN(parsed.getTime())) {
+    return candidate;
+  }
+
+  try {
+    const parts = new Intl.DateTimeFormat('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(parsed);
+
+    const getPart = (type: Intl.DateTimeFormatPartTypes) =>
+      parts.find((p) => p.type === type)?.value || '';
+    const day = getPart('day');
+    const month = getPart('month');
+    const year = getPart('year');
+    const hour = getPart('hour');
+    const minute = getPart('minute');
+    const second = getPart('second');
+
+    if (day && month && year && hour && minute && second) {
+      return `${day} ${month} ${year}, ${hour}:${minute}:${second}`;
+    }
+  } catch (_) {}
+
+  return parsed.toLocaleString('id-ID');
+};
+
 const isProxyRequiredCamera = (streamUrl?: string): boolean => {
   const url = (streamUrl || '').trim().toLowerCase();
   if (!url) return true;
@@ -210,7 +247,10 @@ export const CCTVLivePage: React.FC = () => {
   const isCvLabCamera = (selectedKamera?.stream_url || '').includes('8765');
 
   return (
-    <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div
+      className="animate-fade-in"
+      style={{ display: 'flex', flexDirection: 'column', gap: '24px', paddingBottom: '96px' }}
+    >
       {/* Toast Feedback */}
       {feedback && (
         <div
@@ -376,64 +416,80 @@ export const CCTVLivePage: React.FC = () => {
             overflow: 'hidden',
             border: isPlaying ? '2px solid rgba(16, 185, 129, 0.40)' : '2px solid rgba(100, 116, 139, 0.30)',
             position: 'relative',
-            height: '460px',
+            height: '500px',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
+            flexDirection: 'column',
             boxShadow: 'var(--shadow-lg)',
           }}
         >
           {isPlaying && selectedKamera ? (
             <>
-              {/* Stream Overlay HUD */}
+              {/* Top Video Header Bar (Di Luar Area Frame Video agar Tidak Menumpuk Label Wajah) */}
               <div
                 style={{
-                  position: 'absolute',
-                  top: '16px',
-                  left: '20px',
+                  backgroundColor: '#0f172a',
+                  borderBottom: '1px solid rgba(255, 255, 255, 0.10)',
+                  padding: '10px 16px',
                   display: 'flex',
                   alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
                   gap: '8px',
-                  backgroundColor: 'rgba(0, 0, 0, 0.65)',
-                  padding: '6px 14px',
-                  borderRadius: 'var(--radius-full)',
-                  backdropFilter: 'blur(8px)',
-                  border: '1px solid rgba(255, 255, 255, 0.15)',
-                  zIndex: 10,
+                  flexShrink: 0,
                 }}
               >
-                <span
+                <div
                   style={{
-                    width: '10px',
-                    height: '10px',
-                    borderRadius: '50%',
-                    backgroundColor: '#ef4444',
-                    animation: 'pulseGlow 2s infinite',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+                    padding: '5px 12px',
+                    borderRadius: 'var(--radius-full)',
+                    border: '1px solid rgba(255, 255, 255, 0.14)',
                   }}
-                />
-                <span style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.78rem', letterSpacing: '0.04em' }}>
-                  LIVE • {String(selectedKamera?.nama || 'KAMERA').toUpperCase()}
-                </span>
+                >
+                  <span
+                    style={{
+                      width: '9px',
+                      height: '9px',
+                      borderRadius: '50%',
+                      backgroundColor: '#ef4444',
+                      animation: 'pulseGlow 2s infinite',
+                    }}
+                  />
+                  <span style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.76rem', letterSpacing: '0.04em' }}>
+                    LIVE • {String(selectedKamera?.nama || 'KAMERA').toUpperCase()}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    backgroundColor: 'rgba(6, 78, 59, 0.85)',
+                    color: '#34d399',
+                    padding: '5px 12px',
+                    borderRadius: 'var(--radius-md)',
+                    fontWeight: 700,
+                    fontSize: '0.76rem',
+                    border: '1px solid rgba(52, 211, 153, 0.40)',
+                  }}
+                >
+                  {selectedKamera.fps ? `${selectedKamera.fps} FPS` : 'Inferensi Aktif'} • {selectedKamera.lokasi}
+                </div>
               </div>
 
+              {/* Video Frame Wrapper */}
               <div
                 style={{
-                  position: 'absolute',
-                  top: '16px',
-                  right: '20px',
-                  backgroundColor: 'rgba(6, 78, 59, 0.85)',
-                  color: '#34d399',
-                  padding: '6px 12px',
-                  borderRadius: 'var(--radius-md)',
-                  fontWeight: 700,
-                  fontSize: '0.76rem',
-                  border: '1px solid rgba(52, 211, 153, 0.40)',
-                  zIndex: 10,
+                  position: 'relative',
+                  flex: 1,
+                  minHeight: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: '#020617',
                 }}
               >
-                {selectedKamera.fps ? `${selectedKamera.fps} FPS` : 'Inferensi Aktif'} • {selectedKamera.lokasi}
-              </div>
-
               {/* Real Stream Image Feed */}
               {getActiveStreamUrl() ? (
                 <>
@@ -556,11 +612,13 @@ export const CCTVLivePage: React.FC = () => {
                   ArcFace 512-d CPU
                 </span>
               </div>
+              </div>
             </>
           ) : (
             /* Visual Empty State: 'Menunggu koneksi kamera CCTV...' */
             <div
               style={{
+                flex: 1,
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
@@ -828,8 +886,8 @@ export const CCTVLivePage: React.FC = () => {
               <tbody>
                 {detectionLogs.map((log) => (
                   <tr key={log.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                    <td style={{ padding: '12px 14px', fontFamily: 'monospace', fontWeight: 600 }}>
-                      {log.waktu_masuk || log.tanggal || '-'}
+                    <td style={{ padding: '12px 14px', fontFamily: 'monospace', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                      {formatWaktuDeteksi(log.waktu_masuk, log.tanggal)}
                     </td>
                     <td style={{ padding: '12px 14px', fontWeight: 700, color: 'var(--text-main)' }}>
                       {log.santri_nama || (log as any).nama || `Santri #${log.santri_id}`}
