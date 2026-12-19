@@ -104,6 +104,8 @@ export interface Wali {
   pekerjaan?: string;
   santri_nama?: string;
   santri_nis?: string;
+  username?: string;
+  email?: string;
   created_at?: string;
 }
 
@@ -152,6 +154,9 @@ export interface PresensiRecord {
   santri_nama: string;
   santri_nis: string;
   kelas_nama: string;
+  jadwal_id?: number;
+  mata_pelajaran_nama?: string;
+  guru_nama?: string;
   tanggal: string;
   waktu_masuk?: string;
   status: 'hadir' | 'terlambat' | 'tidak_hadir' | 'izin' | 'sakit';
@@ -206,13 +211,52 @@ export interface AbsensiGuruRecord {
   id: number;
   guru_id: number;
   guru_nama?: string;
+  guru_nip?: string;
+  bidang_studi?: string;
   tanggal: string;
   waktu: string;
-  latitude: number;
-  longitude: number;
+  latitude?: number | null;
+  longitude?: number | null;
   foto_path?: string;
   status: 'hadir' | 'terlambat' | 'tidak_hadir' | 'izin' | 'sakit' | string;
   catatan?: string;
+}
+
+export interface RecentActivityItem {
+  id: number;
+  role: 'santri' | 'guru' | string;
+  entity_id: number;
+  santri_id?: number | null;
+  guru_id?: number | null;
+  nama: string;
+  santri_nama?: string | null;
+  guru_nama?: string | null;
+  santri_nis?: string | null;
+  nip?: string | null;
+  kelas_nama?: string | null;
+  bidang_studi?: string | null;
+  sub_info?: string | null;
+  tanggal: string;
+  waktu?: string | null;
+  waktu_masuk?: string | null;
+  waktu_keluar?: string | null;
+  status: string;
+  status_label: string;
+  confidence_score?: number | null;
+  similarity_score?: number | null;
+  lokasi_kamera?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  metode: string;
+  catatan?: string | null;
+}
+
+export interface RecentActivitiesResponse {
+  success: boolean;
+  role: 'santri' | 'guru' | string;
+  date: string;
+  total: number;
+  data: RecentActivityItem[];
 }
 
 export interface FaceSample {

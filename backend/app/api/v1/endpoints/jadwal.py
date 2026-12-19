@@ -12,8 +12,9 @@ from loguru import logger
 
 from app.core.database import get_db
 from app.core.security import allow_admin, allow_all
+from app.services.schedule_validator import get_active_schedules_snapshot
 from app.models.models import (
-    Jadwal, Guru, MataPelajaran, Kelas, Wali, Santri, HariEnum, AuditLog,
+    Jadwal, Guru, MataPelajaran, Kelas, Wali, Santri, User, HariEnum, AuditLog,
 )
 from app.schemas.schemas import (
     JadwalCreateRequest, JadwalUpdateRequest, JadwalResponse, BaseResponse,
@@ -136,8 +137,12 @@ async def list_jadwal(
                 return {"success": True, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
         else:
             return {"success": True, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
-    elif role == "santri":
+    elif role in ("santri", "santri_putra", "santri_putri"):
         santri = (await db.execute(select(Santri).where(Santri.user_id == user_id))).scalar_one_or_none()
+        if not santri:
+            u = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+            if u:
+                santri = (await db.execute(select(Santri).where(or_(Santri.nis == u.username, Santri.id == user_id)))).scalar_one_or_none()
         if santri and santri.kelas_id:
             query = query.where(Jadwal.kelas_id == santri.kelas_id)
         else:
@@ -149,7 +154,8 @@ async def list_jadwal(
             query = query.where(Jadwal.hari == HariEnum(hari.lower()))
         except ValueError:
             pass
-    if kelas_id is not None:
+    # Santri dikunci ke kelasnya di atas; filter kelas_id dari client hanya diproses untuk role selain santri
+    if kelas_id is not None and role not in ("santri", "santri_putra", "santri_putri"):
         query = query.where(Jadwal.kelas_id == kelas_id)
     if guru_id is not None:
         query = query.where(Jadwal.guru_id == guru_id)
@@ -174,6 +180,16 @@ async def list_jadwal(
             "pages": (total + per_page - 1) // per_page if total else 0,
         },
     }
+
+
+@router.get("/aktif-sekarang", response_model=dict)
+async def get_active_schedules_now(
+    payload: dict = Depends(allow_all),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mengembalikan ringkasan jadwal pembelajaran aktif saat ini (WIB) untuk presensi AI."""
+    snapshot = await get_active_schedules_snapshot(db)
+    return {"success": True, **snapshot}
 
 
 @router.post("/", response_model=JadwalResponse, status_code=status.HTTP_201_CREATED)

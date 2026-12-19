@@ -144,7 +144,7 @@ class VerifyOTPOnlyRequest(BaseModel):
 class UserResponse(BaseModel):
     id: int
     username: str
-    email: str
+    email: Optional[str] = None
     nama_lengkap: str
     no_telepon: Optional[str] = None
     nomor_hp_wali: Optional[str] = None
@@ -381,6 +381,7 @@ class WaliCreateRequest(BaseModel):
     tempat_lahir: Optional[str] = None
     tanggal_lahir: Optional[date] = None
     jenis_kelamin: Optional[str] = None
+    username: Optional[str] = None
     email: Optional[str] = None
     password: Optional[str] = None
 
@@ -396,6 +397,8 @@ class WaliUpdateRequest(BaseModel):
     tempat_lahir: Optional[str] = None
     tanggal_lahir: Optional[date] = None
     jenis_kelamin: Optional[str] = None
+    username: Optional[str] = None
+    email: Optional[str] = None
     password: Optional[str] = None
 
     model_config = {"extra": "ignore"}
@@ -411,6 +414,8 @@ class WaliResponse(BaseModel):
     alamat: Optional[str] = None
     pekerjaan: Optional[str] = None
     santri_nama: Optional[str] = None
+    username: Optional[str] = None
+    email: Optional[str] = None
     created_at: datetime
 
     model_config = {"from_attributes": True}
@@ -524,11 +529,12 @@ class KameraCreateRequest(BaseModel):
     nama: str = Field(..., max_length=200)
     lokasi: str = Field(..., max_length=200)
     stream_url: str = Field(..., max_length=500)
-    tipe: str = Field(default="ip_camera", pattern="^(ip_camera|webcam|rtsp)$")
-    protokol: str = Field(default="http", pattern="^(http|mjpeg|rtsp)$")
+    tipe: str = Field(default="ip_camera")
+    protokol: str = Field(default="http")
     resolution_width: Optional[int] = None
     resolution_height: Optional[int] = None
     fps: Optional[int] = None
+    is_active: Optional[bool] = True
 
 
 class KameraUpdateRequest(BaseModel):
@@ -599,6 +605,9 @@ class AbsensiSantriResponse(BaseModel):
     santri_nis: Optional[str] = None
     kelas_id: Optional[int] = None
     kelas_nama: Optional[str] = None
+    jadwal_id: Optional[int] = None
+    mata_pelajaran_nama: Optional[str] = None
+    guru_nama: Optional[str] = None
     kamera_id: Optional[int] = None
     lokasi_kamera: Optional[str] = None
     tanggal: date
@@ -630,10 +639,32 @@ class AbsensiSantriManualRequest(BaseModel):
     status: str = Field(..., pattern="^(hadir|terlambat|tidak_hadir|izin|sakit)$")
     catatan: Optional[str] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_status_alias(cls, data):
+        if isinstance(data, dict) and isinstance(data.get("status"), str):
+            raw = data["status"].strip().lower()
+            if raw in ("alpa", "alfa"):
+                data["status"] = "tidak_hadir"
+            else:
+                data["status"] = raw
+        return data
+
 
 class AbsensiSantriUpdateStatusRequest(BaseModel):
     status: str = Field(..., pattern="^(hadir|terlambat|tidak_hadir|izin|sakit)$")
     catatan: Optional[str] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_status_alias(cls, data):
+        if isinstance(data, dict) and isinstance(data.get("status"), str):
+            raw = data["status"].strip().lower()
+            if raw in ("alpa", "alfa"):
+                data["status"] = "tidak_hadir"
+            else:
+                data["status"] = raw
+        return data
 
 
 # ==================== ABSENSI GURU ====================
@@ -651,11 +682,24 @@ class AbsensiGuruManualRequest(BaseModel):
     status: str = Field(..., pattern="^(hadir|terlambat|tidak_hadir|izin|sakit)$")
     catatan: Optional[str] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_status_alias(cls, data):
+        if isinstance(data, dict) and isinstance(data.get("status"), str):
+            raw = data["status"].strip().lower()
+            if raw in ("alpa", "alfa"):
+                data["status"] = "tidak_hadir"
+            else:
+                data["status"] = raw
+        return data
+
 
 class AbsensiGuruResponse(BaseModel):
     id: int
     guru_id: int
     guru_nama: Optional[str] = None
+    guru_nip: Optional[str] = None
+    bidang_studi: Optional[str] = None
     tanggal: date
     waktu: datetime
     latitude: Optional[float] = None
@@ -746,11 +790,18 @@ class AIAssistantResponse(BaseModel):
 
 class LaporanRequest(BaseModel):
     tipe: str = Field(
-        ..., pattern="^(presensi_santri|presensi_guru|rekap_harian|rekap_bulanan)$"
+        default="presensi_santri",
+        pattern="^(presensi_santri|presensi_guru|rekap_harian|rekap_bulanan|rekap_mingguan|rekap_semester)$",
     )
-    tanggal_mulai: date
-    tanggal_selesai: date
+    tanggal_mulai: Optional[date] = None
+    tanggal_selesai: Optional[date] = None
     kelas_id: Optional[int] = None
+    period: Optional[str] = None
+    date: Optional[str] = None
+    month: Optional[int] = Field(default=None, ge=1, le=12)
+    year: Optional[int] = Field(default=None, ge=1990, le=2100)
+    semester_type: Optional[str] = None
+    role: Optional[str] = None
 
 
 class LaporanResponse(BaseModel):
@@ -762,6 +813,30 @@ class LaporanResponse(BaseModel):
 
 
 # ==================== DASHBOARD ====================
+
+class RekapKategoriStat(BaseModel):
+    count: int = 0
+    unique_santri: int = 0
+    percentage: float = 0.0
+
+
+class RekapAbsensiSummary(BaseModel):
+    period: str = "monthly"
+    period_label: str = "Bulanan"
+    start_date: str
+    end_date: str
+    bulan: str
+    tahun: int
+    semester: str
+    semester_key: Optional[str] = None
+    tahun_ajaran: Optional[str] = None
+    total: int = 0
+    unique_santri: int = 0
+    hadir: RekapKategoriStat = RekapKategoriStat()
+    izin: RekapKategoriStat = RekapKategoriStat()
+    alfa: RekapKategoriStat = RekapKategoriStat()
+    sakit: RekapKategoriStat = RekapKategoriStat()
+
 
 class DashboardResponse(BaseModel):
     total_santri: int = 0
@@ -781,9 +856,106 @@ class DashboardResponse(BaseModel):
     persen_hadir: Optional[float] = 0.0
     persen_izin: Optional[float] = 0.0
     persen_alfa: Optional[float] = 0.0
+    persen_sakit: Optional[float] = 0.0
     santri_izin_sakit: Optional[int] = 0
+    santri_izin: Optional[int] = 0
+    santri_sakit: Optional[int] = 0
     santri_alpa: Optional[int] = 0
     persentase_kehadiran: Optional[float] = 0.0
+    period: str = "monthly"
+    period_label: str = "Bulanan"
+    period_start: Optional[str] = None
+    period_end: Optional[str] = None
+    bulan: Optional[str] = None
+    tahun: Optional[int] = None
+    semester: Optional[str] = None
+    semester_key: Optional[str] = None
+    tahun_ajaran: Optional[str] = None
+    rekap_hadir: int = 0
+    rekap_izin: int = 0
+    rekap_alfa: int = 0
+    rekap_sakit: int = 0
+    rekap_total: int = 0
+    rekap_absensi: Optional[RekapAbsensiSummary] = None
+
+
+class AttendanceDetailItem(BaseModel):
+    id: int
+    santri_id: int
+    santri_nama: str
+    santri_nis: str = "-"
+    kelas_nama: str = "-"
+    status: str
+    status_label: str
+    kategori: str
+    tanggal: str
+    tanggal_formatted: str
+    hari: str
+    bulan: str
+    bulan_angka: int
+    tahun: int
+    semester: str
+    semester_nama: str
+    tahun_ajaran: str
+    waktu_masuk: Optional[str] = None
+    waktu_keluar: Optional[str] = None
+    lokasi_kamera: Optional[str] = None
+    catatan: Optional[str] = None
+
+
+class AttendanceDetailsResponse(BaseModel):
+    success: bool = True
+    category: str
+    category_label: str
+    period: str
+    period_label: str
+    start_date: str
+    end_date: str
+    bulan: str
+    tahun: int
+    semester: str
+    semester_key: Optional[str] = None
+    tahun_ajaran: Optional[str] = None
+    total: int = 0
+    unique_santri: int = 0
+    data: List[AttendanceDetailItem] = []
+
+
+class RecentActivityItem(BaseModel):
+    id: int
+    role: str = "santri"
+    entity_id: int
+    santri_id: Optional[int] = None
+    guru_id: Optional[int] = None
+    nama: str
+    santri_nama: Optional[str] = None
+    guru_nama: Optional[str] = None
+    santri_nis: Optional[str] = None
+    nip: Optional[str] = None
+    kelas_nama: Optional[str] = None
+    bidang_studi: Optional[str] = None
+    sub_info: Optional[str] = None
+    tanggal: str
+    waktu: Optional[datetime] = None
+    waktu_masuk: Optional[datetime] = None
+    waktu_keluar: Optional[datetime] = None
+    status: str
+    status_label: str
+    confidence_score: Optional[float] = None
+    similarity_score: Optional[float] = None
+    lokasi_kamera: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    metode: str
+    catatan: Optional[str] = None
+
+
+class RecentActivitiesResponse(BaseModel):
+    success: bool = True
+    role: str = "santri"
+    date: str
+    total: int = 0
+    data: List[RecentActivityItem] = []
 
 
 # ==================== RECOGNITION EVENTS ====================
@@ -815,10 +987,20 @@ class NilaiSantriCreateRequest(BaseModel):
     guru_id: Optional[int] = None
     kategori_nilai: str = Field(..., description="Nilai Mingguan, Nilai Bulanan, Nilai Tahunan, Nilai Ujian Semester 1, Nilai Ujian Semester 2")
     skor_nilai: float = Field(..., ge=0, le=100)
+    semester: Optional[str] = None
+    tahun_ajaran: Optional[str] = None
     keterangan: Optional[str] = None
     tanggal: date
 
     model_config = {"extra": "ignore"}
+
+    @model_validator(mode="before")
+    @classmethod
+    def resolve_mapel_alias(cls, data):
+        if isinstance(data, dict):
+            if "mata_pelajaran_id" in data and data.get("mapel_id") is None:
+                data["mapel_id"] = data["mata_pelajaran_id"]
+        return data
 
 
 class NilaiSantriUpdateRequest(BaseModel):
@@ -828,10 +1010,20 @@ class NilaiSantriUpdateRequest(BaseModel):
     guru_id: Optional[int] = None
     kategori_nilai: Optional[str] = None
     skor_nilai: Optional[float] = Field(None, ge=0, le=100)
+    semester: Optional[str] = None
+    tahun_ajaran: Optional[str] = None
     keterangan: Optional[str] = None
     tanggal: Optional[date] = None
 
     model_config = {"extra": "ignore"}
+
+    @model_validator(mode="before")
+    @classmethod
+    def resolve_mapel_alias(cls, data):
+        if isinstance(data, dict):
+            if "mata_pelajaran_id" in data and data.get("mapel_id") is None:
+                data["mapel_id"] = data["mata_pelajaran_id"]
+        return data
 
 
 class NilaiSantriResponse(BaseModel):
@@ -847,6 +1039,10 @@ class NilaiSantriResponse(BaseModel):
     guru_nama: Optional[str] = None
     kategori_nilai: str
     skor_nilai: float
+    nilai_huruf: Optional[str] = None
+    nilai_display: Optional[str] = None
+    semester: Optional[str] = None
+    tahun_ajaran: Optional[str] = None
     keterangan: Optional[str] = None
     tanggal: date
     created_at: Optional[datetime] = None

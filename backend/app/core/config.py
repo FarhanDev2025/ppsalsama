@@ -89,7 +89,10 @@ class Settings(BaseSettings):
     PESANTREN_LATITUDE: float = -7.2575
     PESANTREN_LONGITUDE: float = 112.7521
     GEOFENCE_RADIUS_METERS: float = 250.0  # Radius toleransi absensi guru (meter)
-    JAM_MASUK_TOLERANSI: str = "07:15:00"  # Batas jam kehadiran tepat waktu
+    JAM_MASUK_TOLERANSI: str = "07:15:00"  # Batas jam kehadiran tepat waktu (fallback jika STRICT_SCHEDULE_ATTENDANCE=false)
+    STRICT_SCHEDULE_ATTENDANCE: bool = True  # Wajib ada kelas, guru, mapel & jadwal aktif WIB sebelum mencatat AbsensiSantri
+    SCHEDULE_EARLY_TOLERANCE_MINUTES: int = 15  # Toleransi buka absen sebelum jam_mulai jadwal (menit)
+    SCHEDULE_LATE_GRACE_MINUTES: int = 15  # Toleransi keterlambatan setelah jam_mulai jadwal sebelum berstatus TERLAMBAT (menit)
     
     model_config = {
         "env_file": ".env",

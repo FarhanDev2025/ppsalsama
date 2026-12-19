@@ -317,6 +317,18 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
   const [cvLabReachable, setCvLabReachable] = useState<boolean>(false);
   const [cvLabRunning, setCvLabRunning] = useState<boolean>(false);
   const [cvLabMode, setCvLabMode] = useState<'lab_active' | 'monitoring'>('lab_active');
+  const [scheduleStatus, setScheduleStatus] = useState<{
+    strict_schedule_attendance: boolean;
+    active_schedules_count: number;
+    active_schedules: Array<{
+      jadwal_id: number;
+      kelas_nama: string;
+      guru_nama: string;
+      mata_pelajaran_nama: string;
+      jam_mulai: string;
+      jam_selesai: string;
+    }>;
+  } | null>(null);
   const [cvControlBusy, setCvControlBusy] = useState<boolean>(false);
   const [cvControlNotice, setCvControlNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -328,6 +340,9 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
       const cams = Array.isArray(liveRes.cameras) ? liveRes.cameras : [];
       const activeCam = cams.find((c: any) => c.online) || cams[0] || null;
       setPreviewKamera(activeCam);
+      if (liveRes.schedule_status && typeof liveRes.schedule_status === 'object') {
+        setScheduleStatus(liveRes.schedule_status);
+      }
       if (liveRes.cv_lab && typeof liveRes.cv_lab === 'object') {
         setCvLabReachable(Boolean(liveRes.cv_lab.reachable));
         setCvLabRunning(Boolean(liveRes.cv_lab.running));
@@ -1837,6 +1852,65 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
               </span>
             </div>
           </div>
+
+          {scheduleStatus?.strict_schedule_attendance && (
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: 'var(--radius-md)',
+                fontSize: '0.76rem',
+                backgroundColor:
+                  scheduleStatus.active_schedules_count > 0 ? '#f0fdf4' : '#fffbeb',
+                border:
+                  scheduleStatus.active_schedules_count > 0
+                    ? '1px solid #bbf7d0'
+                    : '1px solid #fde68a',
+                color:
+                  scheduleStatus.active_schedules_count > 0 ? '#166534' : '#92400e',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '6px',
+              }}
+            >
+              <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <span>
+                  {scheduleStatus.active_schedules_count > 0
+                    ? `Jadwal Pembelajaran Aktif: ${scheduleStatus.active_schedules_count} Sesi (WIB)`
+                    : 'Belum Ada Jadwal Pembelajaran Aktif Saat Ini'}
+                </span>
+                {scheduleStatus.active_schedules_count === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('jadwal')}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      color: '#b45309',
+                      fontWeight: 800,
+                      fontSize: '0.74rem',
+                      textDecoration: 'underline',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    Atur Jadwal &rarr;
+                  </button>
+                )}
+              </div>
+              <div style={{ lineHeight: 1.45 }}>
+                {scheduleStatus.active_schedules_count > 0
+                  ? scheduleStatus.active_schedules
+                      .slice(0, 2)
+                      .map(
+                        (s) =>
+                          `${s.kelas_nama}: ${s.mata_pelajaran_nama} (${s.guru_nama}, ${s.jam_mulai}-${s.jam_selesai})`
+                      )
+                      .join(' • ')
+                  : 'Deteksi wajah tetap berjalan di kamera, namun pencatatan presensi ditahan sampai ada kelas, guru, mapel, dan jadwal aktif.'}
+              </div>
+            </div>
+          )}
 
           {/* Admin Quick Controls: Start/Stop & Mode */}
           {isAdmin && (

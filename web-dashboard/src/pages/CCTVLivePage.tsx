@@ -88,6 +88,28 @@ export const CCTVLivePage: React.FC = () => {
   const [cvLabRunning, setCvLabRunning] = useState<boolean>(false);
   const [cvLabState, setCvLabState] = useState<string>('unknown');
   const [cvLabMode, setCvLabMode] = useState<'lab_active' | 'monitoring'>('lab_active');
+  const [scheduleStatus, setScheduleStatus] = useState<{
+    strict_schedule_attendance: boolean;
+    active_schedules_count: number;
+    wib_now?: string;
+    hari?: string;
+    active_schedules: Array<{
+      jadwal_id: number;
+      kelas_nama: string;
+      guru_nama: string;
+      mata_pelajaran_nama: string;
+      jam_mulai: string;
+      jam_selesai: string;
+      ruangan: string;
+    }>;
+  } | null>(null);
+  const [heldRecognitionLogs, setHeldRecognitionLogs] = useState<Array<{
+    id: number;
+    santri_nama: string;
+    reason?: string | null;
+    event_type?: string;
+    created_at?: string;
+  }>>([]);
   const [cvActionBusy, setCvActionBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
 
@@ -101,15 +123,27 @@ export const CCTVLivePage: React.FC = () => {
     return () => clearTimeout(timer);
   }, [feedback]);
 
-  // Fetch detection logs standalone
+  // Fetch detection logs & academic schedule status standalone
   const fetchDetectionLogs = useCallback(async (manual = false) => {
     setLogsLoading(true);
     try {
-      const logRes = await api.get<ApiResponse<PresensiRecord[]>>('/presensi-santri/?per_page=15');
+      const [logRes, recRes, liveStatusRes] = await Promise.all([
+        api.get<ApiResponse<PresensiRecord[]>>('/presensi-santri/?per_page=15'),
+        api.get<any>('/presensi-santri/recognition-events?per_page=10&is_matched=true').catch(() => null),
+        api.get<any>('/kamera/live-status').catch(() => null),
+      ]);
       if (logRes && logRes.data && Array.isArray(logRes.data)) {
         setDetectionLogs(logRes.data);
       } else {
         setDetectionLogs([]);
+      }
+      if (recRes && Array.isArray(recRes.data)) {
+        setHeldRecognitionLogs(
+          recRes.data.filter((item: any) => String(item?.event_type || '').startsWith('rejected_')).slice(0, 5)
+        );
+      }
+      if (liveStatusRes && liveStatusRes.schedule_status) {
+        setScheduleStatus(liveStatusRes.schedule_status);
       }
       if (manual) {
         showToast('success', 'Log deteksi presensi berhasil disegarkan.');
@@ -542,6 +576,86 @@ export const CCTVLivePage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Academic Schedule Validation Banner */}
+      {scheduleStatus?.strict_schedule_attendance && (
+        <div
+          className="card"
+          style={{
+            padding: '14px 20px',
+            backgroundColor: scheduleStatus.active_schedules_count > 0 ? '#f0fdf4' : '#fffbeb',
+            border:
+              scheduleStatus.active_schedules_count > 0
+                ? '1px solid #bbf7d0'
+                : '1px solid #fde68a',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1, minWidth: '240px' }}>
+            <div
+              style={{
+                width: '36px',
+                height: '36px',
+                borderRadius: 'var(--radius-md)',
+                backgroundColor:
+                  scheduleStatus.active_schedules_count > 0 ? '#dcfce7' : '#fef3c7',
+                color: scheduleStatus.active_schedules_count > 0 ? '#15803d' : '#b45309',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {scheduleStatus.active_schedules_count > 0 ? (
+                <CheckCircle2 size={18} />
+              ) : (
+                <AlertTriangle size={18} />
+              )}
+            </div>
+            <div>
+              <div
+                style={{
+                  fontSize: '0.88rem',
+                  fontWeight: 800,
+                  color: scheduleStatus.active_schedules_count > 0 ? '#166534' : '#92400e',
+                }}
+              >
+                {scheduleStatus.active_schedules_count > 0
+                  ? `Validasi Jadwal Aktif (${scheduleStatus.active_schedules_count} Sesi Pembelajaran Berlangsung)`
+                  : 'Belum Ada Jadwal Pembelajaran Aktif Saat Ini (WIB)'}
+              </div>
+              <div
+                style={{
+                  fontSize: '0.78rem',
+                  color: scheduleStatus.active_schedules_count > 0 ? '#15803d' : '#a16207',
+                  marginTop: '2px',
+                }}
+              >
+                {scheduleStatus.active_schedules_count > 0
+                  ? scheduleStatus.active_schedules
+                      .map(
+                        (s) =>
+                          `${s.kelas_nama}: ${s.mata_pelajaran_nama} • ${s.guru_nama} (${s.jam_mulai}–${s.jam_selesai})`
+                      )
+                      .join(' | ')
+                  : 'Kamera AI tetap mendeteksi & menampilkan wajah di live feed, namun pencatatan AbsensiSantri ditahan sampai santri memiliki kelas, guru, mata pelajaran, dan jadwal aktif.'}
+              </div>
+            </div>
+          </div>
+          {scheduleStatus.hari && (
+            <span
+              className={`badge ${scheduleStatus.active_schedules_count > 0 ? 'badge-emerald' : 'badge-gold'}`}
+              style={{ fontSize: '0.74rem' }}
+            >
+              {scheduleStatus.hari.toUpperCase()} WIB
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Main Video Stream Container & Controls */}
       <div className="cctv-main-grid">
@@ -1046,7 +1160,12 @@ export const CCTVLivePage: React.FC = () => {
                       {log.santri_nama || (log as any).nama || `Santri #${log.santri_id}`}
                     </td>
                     <td style={{ padding: '12px 14px', color: 'var(--text-secondary)' }}>
-                      {log.lokasi_kamera || 'CCTV Area Presensi'}
+                      <div>{log.lokasi_kamera || 'CCTV Area Presensi'}</div>
+                      {(log.mata_pelajaran_nama || log.guru_nama) && (
+                        <div style={{ fontSize: '0.74rem', color: 'var(--emerald-700)', fontWeight: 600 }}>
+                          {log.mata_pelajaran_nama || '-'} {log.guru_nama ? `• ${log.guru_nama}` : ''}
+                        </div>
+                      )}
                     </td>
                     <td style={{ padding: '12px 14px' }}>
                       <span style={{ color: 'var(--emerald-700)', fontWeight: 700 }}>
@@ -1063,6 +1182,33 @@ export const CCTVLivePage: React.FC = () => {
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+
+        {heldRecognitionLogs.length > 0 && (
+          <div
+            style={{
+              marginTop: '16px',
+              padding: '12px 14px',
+              borderRadius: 'var(--radius-md)',
+              backgroundColor: '#fffbeb',
+              border: '1px solid #fde68a',
+              fontSize: '0.78rem',
+              color: '#92400e',
+            }}
+          >
+            <div style={{ fontWeight: 700, marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <AlertTriangle size={14} />
+              <span>Deteksi Wajah Terbaru yang Ditahan (Prasyarat Akademik Belum Terpenuhi):</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              {heldRecognitionLogs.map((ev) => (
+                <div key={ev.id}>
+                  <strong>{ev.santri_nama}</strong>: {ev.reason || 'Jadwal pembelajaran aktif belum tersedia'}{' '}
+                  {ev.created_at ? `(${formatWaktuDeteksi(ev.created_at)})` : ''}
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

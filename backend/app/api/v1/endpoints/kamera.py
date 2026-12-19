@@ -17,6 +17,7 @@ from loguru import logger
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import allow_admin, allow_admin_guru, allow_all
+from app.services.schedule_validator import get_active_schedules_snapshot
 
 
 class CvLabModeRequest(BaseModel):
@@ -442,11 +443,14 @@ async def get_all_kamera_live_status(
             "is_cv_lab": is_cv_lab_camera(k.stream_url),
         })
 
+    schedule_status = await get_active_schedules_snapshot(db)
+
     return {
         "success": True,
         "total_kamera": len(cams),
         "kamera_aktif": online_count,
         "cv_lab": cv_status,
+        "schedule_status": schedule_status,
         "cameras": kamera_items,
     }
 

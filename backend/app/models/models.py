@@ -10,7 +10,7 @@ from typing import Optional, List
 from sqlalchemy import (
     Column, Integer, String, Text, Boolean, Float, DateTime, Date, Time,
     ForeignKey, LargeBinary, JSON, Enum as SAEnum, UniqueConstraint, Index,
-    func,
+    func, text,
 )
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from app.core.database import Base
@@ -91,7 +91,7 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     username: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
-    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    email: Mapped[Optional[str]] = mapped_column(String(255), unique=True, nullable=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     nama_lengkap: Mapped[str] = mapped_column(String(255), nullable=False)
     no_telepon: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
@@ -157,7 +157,7 @@ class Guru(Base):
     __tablename__ = "guru"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), unique=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
     nip: Mapped[Optional[str]] = mapped_column(String(50), unique=True, nullable=True)
     nama_lengkap: Mapped[str] = mapped_column(String(255), nullable=False)
     jenis_kelamin: Mapped[JenisKelamin] = mapped_column(pg_enum(JenisKelamin, "jeniskelamin"), nullable=False)
@@ -226,7 +226,7 @@ class Wali(Base):
     __tablename__ = "wali"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), unique=True, nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False)
     santri_id: Mapped[int] = mapped_column(Integer, ForeignKey("santri.id"), nullable=False)
     nama_lengkap: Mapped[str] = mapped_column(String(255), nullable=False)
     hubungan: Mapped[str] = mapped_column(String(50), nullable=False)  # Ayah, Ibu, Wali
@@ -295,7 +295,7 @@ class Jadwal(Base):
     __tablename__ = "jadwal"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    guru_id: Mapped[int] = mapped_column(Integer, ForeignKey("guru.id"), nullable=False)
+    guru_id: Mapped[int] = mapped_column(Integer, ForeignKey("guru.id", ondelete="CASCADE"), nullable=False)
     mata_pelajaran_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("mata_pelajaran.id"), nullable=False
     )
@@ -314,6 +314,7 @@ class Jadwal(Base):
     guru: Mapped["Guru"] = relationship("Guru", back_populates="jadwal")
     mata_pelajaran: Mapped["MataPelajaran"] = relationship("MataPelajaran", back_populates="jadwal")
     kelas: Mapped["Kelas"] = relationship("Kelas", back_populates="jadwal")
+    absensi_santri: Mapped[List["AbsensiSantri"]] = relationship("AbsensiSantri", back_populates="jadwal")
 
     __table_args__ = (
         Index("ix_jadwal_hari_kelas", "hari", "kelas_id"),
@@ -388,6 +389,7 @@ class AbsensiSantri(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     santri_id: Mapped[int] = mapped_column(Integer, ForeignKey("santri.id"), nullable=False)
     kelas_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("kelas.id"), nullable=True)
+    jadwal_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("jadwal.id", ondelete="SET NULL"), nullable=True)
     kamera_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("kamera_cctv.id"), nullable=True
     )
@@ -408,12 +410,28 @@ class AbsensiSantri(Base):
 
     # Relationships
     santri: Mapped["Santri"] = relationship("Santri", back_populates="absensi_santri")
+    jadwal: Mapped[Optional["Jadwal"]] = relationship("Jadwal", back_populates="absensi_santri")
     kamera: Mapped[Optional["KameraCCTV"]] = relationship("KameraCCTV", back_populates="absensi_santri")
 
     __table_args__ = (
-        UniqueConstraint("santri_id", "tanggal", name="uq_absensi_santri_tanggal"),
         Index("ix_absensi_santri_tanggal", "tanggal"),
         Index("ix_absensi_santri_santri_tanggal", "santri_id", "tanggal"),
+        Index("ix_absensi_santri_jadwal_tanggal", "jadwal_id", "tanggal"),
+        Index(
+            "uq_absensi_santri_jadwal_tanggal",
+            "santri_id",
+            "jadwal_id",
+            "tanggal",
+            unique=True,
+            postgresql_where=text("jadwal_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_absensi_santri_harian_null_jadwal",
+            "santri_id",
+            "tanggal",
+            unique=True,
+            postgresql_where=text("jadwal_id IS NULL"),
+        ),
     )
 
 
@@ -423,7 +441,7 @@ class AbsensiGuru(Base):
     __tablename__ = "absensi_guru"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    guru_id: Mapped[int] = mapped_column(Integer, ForeignKey("guru.id"), nullable=False)
+    guru_id: Mapped[int] = mapped_column(Integer, ForeignKey("guru.id", ondelete="CASCADE"), nullable=False)
     tanggal: Mapped[date] = mapped_column(Date, nullable=False)
     waktu: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     latitude: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -450,7 +468,7 @@ class Notifikasi(Base):
     __tablename__ = "notifikasi"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     tipe: Mapped[NotifikasiTipe] = mapped_column(pg_enum(NotifikasiTipe, "notifikasitipe"), nullable=False)
     judul: Mapped[str] = mapped_column(String(255), nullable=False)
     pesan: Mapped[str] = mapped_column(Text, nullable=False)
@@ -472,7 +490,7 @@ class AuditLog(Base):
     __tablename__ = "audit_log"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    user_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     action: Mapped[str] = mapped_column(String(100), nullable=False)
     entity_type: Mapped[str] = mapped_column(String(100), nullable=False)
     entity_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -494,9 +512,9 @@ class Perizinan(Base):
     __tablename__ = "perizinan"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
-    santri_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("santri.id"), nullable=True)
-    guru_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("guru.id"), nullable=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    santri_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("santri.id", ondelete="CASCADE"), nullable=True)
+    guru_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("guru.id", ondelete="CASCADE"), nullable=True)
     tipe: Mapped[str] = mapped_column(String(50), default="izin_keluar")  # izin_keluar, sakit, izin_mengajar, dispensasi
     tanggal_mulai: Mapped[date] = mapped_column(Date, nullable=False)
     tanggal_selesai: Mapped[date] = mapped_column(Date, nullable=False)
@@ -504,7 +522,7 @@ class Perizinan(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending, disetujui, ditolak
     catatan_petugas: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     foto_surat: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    approved_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    approved_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now()
@@ -534,7 +552,8 @@ class RecognitionEvent(Base):
     confidence_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     similarity_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     is_matched: Mapped[bool] = mapped_column(Boolean, default=True)
-    event_type: Mapped[str] = mapped_column(String(50), default="attendance_in")  # attendance_in, attendance_out, recheck, unknown
+    event_type: Mapped[str] = mapped_column(String(50), default="attendance_in")  # attendance_in, attendance_out, recheck, unknown, rejected_schedule
+    reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     lokasi_kamera: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     snapshot_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
@@ -564,7 +583,7 @@ class PrestasiPoin(Base):
     poin: Mapped[int] = mapped_column(Integer, default=10)  # e.g. +10, -5
     tanggal: Mapped[date] = mapped_column(Date, nullable=False)
     keterangan: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    created_by: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     # Relationships
@@ -588,6 +607,8 @@ class NilaiSantri(Base):
     guru_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("guru.id", ondelete="SET NULL"), nullable=True)
     kategori_nilai: Mapped[str] = mapped_column(String(50), nullable=False)  # Nilai Mingguan, Nilai Bulanan, Nilai Tahunan, Nilai Ujian Semester 1, Nilai Ujian Semester 2
     skor_nilai: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    semester: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # ganjil / genap
+    tahun_ajaran: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # e.g. 2026/2027
     keterangan: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     tanggal: Mapped[date] = mapped_column(Date, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

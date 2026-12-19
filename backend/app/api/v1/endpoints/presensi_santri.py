@@ -14,6 +14,10 @@ from loguru import logger
 from app.core.database import get_db
 from app.core.security import allow_admin, allow_admin_guru, allow_all
 from app.core.config import settings
+from app.services.schedule_validator import (
+    get_wib_now,
+    validate_santri_attendance_prerequisites,
+)
 from app.models.models import (
     AbsensiSantri, Santri, Kelas, KameraCCTV, Wali, Guru, Jadwal,
     StatusKehadiran, Notifikasi, NotifikasiTipe, User, AuditLog,
@@ -35,13 +39,18 @@ router = APIRouter()
 
 
 def build_absensi_response(a: AbsensiSantri) -> AbsensiSantriResponse:
-    """Format AbsensiSantri model with joined santri, kelas, and kamera info."""
+    """Format AbsensiSantri model with joined santri, kelas, jadwal, and kamera info."""
     resp = AbsensiSantriResponse.model_validate(a)
     if a.santri:
         resp.santri_nama = a.santri.nama_lengkap
         resp.santri_nis = a.santri.nis
         if a.santri.kelas:
             resp.kelas_nama = a.santri.kelas.nama_kelas
+    if getattr(a, "jadwal", None):
+        if a.jadwal.mata_pelajaran:
+            resp.mata_pelajaran_nama = a.jadwal.mata_pelajaran.nama
+        if a.jadwal.guru:
+            resp.guru_nama = a.jadwal.guru.nama_lengkap
     if a.kamera and not resp.lokasi_kamera:
         resp.lokasi_kamera = a.kamera.lokasi
     return resp
@@ -84,6 +93,8 @@ async def list_presensi_santri(
         .outerjoin(Kelas, Santri.kelas_id == Kelas.id)
         .options(
             joinedload(AbsensiSantri.santri).joinedload(Santri.kelas),
+            joinedload(AbsensiSantri.jadwal).joinedload(Jadwal.mata_pelajaran),
+            joinedload(AbsensiSantri.jadwal).joinedload(Jadwal.guru),
             joinedload(AbsensiSantri.kamera),
         )
     )
@@ -202,17 +213,20 @@ async def list_presensi_santri(
     }
 
 
-@router.post("/", response_model=AbsensiSantriResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/", response_model=dict, status_code=status.HTTP_200_OK)
 async def record_ai_attendance(
     req: AbsensiSantriCreateRequest,
     db: AsyncSession = Depends(get_db),
 ):
     """
     Endpoint Ingest Presensi Otomatis oleh AI Engine (YOLOv8 + Deep SORT + ArcFace).
-    - Menghitung status (hadir vs terlambat) secara otomatis.
-    - Idempoten: Mencegah duplikasi data per tanggal hari ini.
-    - Mengirimkan NOTIFIKASI INSTAN ke akun Wali Santri anak bersangkutan.
-    - Mencatat peristiwa ke Audit Log.
+    - Jika STRICT_SCHEDULE_ATTENDANCE=true, wajib memvalidasi:
+      1) Santri terdaftar pada kelas aktif
+      2) Ada jadwal pembelajaran aktif pada hari & jam WIB saat ini (toleransi buka 15 menit)
+      3) Guru pengampu dan mata pelajaran jadwal valid & aktif
+    - Jika prasyarat belum terpenuhi: tidak mencatat AbsensiSantri dan mengembalikan 200 OK {recorded: false, reason: "..."}.
+    - Menghitung status (hadir vs terlambat) berdasarkan jam_mulai jadwal aktif.
+    - Idempoten per jadwal/sesi pada tanggal hari ini.
     """
     # 1. Validasi santri
     santri = (
@@ -223,8 +237,8 @@ async def record_ai_attendance(
     if not santri:
         raise HTTPException(status_code=404, detail="Santri tidak ditemukan")
 
-    today = date.today()
-    now_dt = datetime.now()
+    now_dt = get_wib_now()
+    today = now_dt.date()
 
     # 2. Validasi kamera_id agar tidak memicu ForeignKeyViolationError jika ID berbeda/kosong
     resolved_kamera_id = None
@@ -244,21 +258,91 @@ async def record_ai_attendance(
             lokasi_kamera = kamera.lokasi
 
     track_id_val = req.track_id or f"TRK-{santri.id}"
+    strict_mode = bool(getattr(settings, "STRICT_SCHEDULE_ATTENDANCE", True))
 
-    # 3. Cek apakah sudah pernah tercatat hari ini
-    existing = (
-        await db.execute(
-            select(AbsensiSantri)
-            .options(
-                joinedload(AbsensiSantri.santri).joinedload(Santri.kelas),
-                joinedload(AbsensiSantri.kamera),
+    # 3. Validasi prasyarat akademik (Kelas, Guru, Mapel, Jadwal aktif WIB)
+    matched_jadwal: Optional[Jadwal] = None
+    attendance_status = StatusKehadiran.HADIR
+
+    if strict_mode:
+        check = await validate_santri_attendance_prerequisites(db, santri, now_wib=now_dt)
+        if not check.allowed:
+            rec_event = RecognitionEvent(
+                santri_id=santri.id,
+                track_id=track_id_val,
+                kamera_id=resolved_kamera_id,
+                confidence_score=req.confidence_score,
+                similarity_score=req.similarity_score,
+                is_matched=True,
+                event_type=f"rejected_{check.code.lower()}",
+                reason=check.reason,
+                lokasi_kamera=lokasi_kamera,
+                created_at=now_dt,
             )
-            .where(
-                AbsensiSantri.santri_id == req.santri_id,
-                AbsensiSantri.tanggal == today,
+            db.add(rec_event)
+            await db.commit()
+            logger.info(
+                f"AI Recognition diterima tetapi presensi ditolak ({check.code}): "
+                f"Santri ID {santri.id} ({santri.nama_lengkap}) - {check.reason}"
             )
+            return {
+                "success": True,
+                "recorded": False,
+                "already_recorded": False,
+                "code": check.code,
+                "reason": check.reason,
+                "santri_id": santri.id,
+                "santri_nama": santri.nama_lengkap,
+                "santri_nis": santri.nis,
+                "kelas_id": santri.kelas_id,
+                "kelas_nama": santri.kelas.nama_kelas if santri.kelas else None,
+                "jadwal_id": None,
+                "mata_pelajaran_nama": None,
+                "guru_nama": None,
+                "data": None,
+            }
+        matched_jadwal = check.jadwal
+        attendance_status = check.attendance_status
+    else:
+        # Mode non-ketat: tetap hubungkan jadwal jika ada, fallback ke toleransi jam masuk
+        if santri.kelas_id:
+            soft_check = await validate_santri_attendance_prerequisites(db, santri, now_wib=now_dt)
+            if soft_check.allowed and soft_check.jadwal is not None:
+                matched_jadwal = soft_check.jadwal
+                attendance_status = soft_check.attendance_status
+        if matched_jadwal is None:
+            toleransi_parts = [int(p) for p in settings.JAM_MASUK_TOLERANSI.split(":")]
+            toleransi_time = time(
+                toleransi_parts[0],
+                toleransi_parts[1],
+                toleransi_parts[2] if len(toleransi_parts) > 2 else 0,
+            )
+            attendance_status = (
+                StatusKehadiran.TERLAMBAT if now_dt.time() > toleransi_time else StatusKehadiran.HADIR
+            )
+
+    matched_jadwal_id = matched_jadwal.id if matched_jadwal is not None else None
+
+    # 4. Anti-duplikasi per jadwal/sesi pada tanggal hari ini
+    existing_stmt = (
+        select(AbsensiSantri)
+        .options(
+            joinedload(AbsensiSantri.santri).joinedload(Santri.kelas),
+            joinedload(AbsensiSantri.jadwal).joinedload(Jadwal.mata_pelajaran),
+            joinedload(AbsensiSantri.jadwal).joinedload(Jadwal.guru),
+            joinedload(AbsensiSantri.kamera),
         )
-    ).scalar_one_or_none()
+        .where(
+            AbsensiSantri.santri_id == req.santri_id,
+            AbsensiSantri.tanggal == today,
+        )
+    )
+    if matched_jadwal_id is not None:
+        existing_stmt = existing_stmt.where(AbsensiSantri.jadwal_id == matched_jadwal_id)
+    else:
+        existing_stmt = existing_stmt.where(AbsensiSantri.jadwal_id.is_(None))
+
+    existing = (await db.execute(existing_stmt)).scalar_one_or_none()
 
     if existing:
         # Rekam peristiwa AI recheck / checkout ke recognition_events
@@ -285,6 +369,7 @@ async def record_ai_attendance(
                     data_json={
                         "santri_id": santri.id,
                         "absensi_id": existing.id,
+                        "jadwal_id": matched_jadwal_id,
                         "waktu": waktu_keluar_str,
                         "similarity_score": req.similarity_score,
                     },
@@ -292,6 +377,11 @@ async def record_ai_attendance(
                 db.add(notif)
             logger.info(f"AI Attendance updated checkout: Santri ID {santri.id} at {now_dt}")
 
+        reason_recheck = (
+            f"Presensi pada jadwal {matched_jadwal.mata_pelajaran.nama} sudah tercatat hari ini"
+            if matched_jadwal and matched_jadwal.mata_pelajaran
+            else "Presensi hari ini sudah tercatat sebelumnya"
+        )
         rec_event = RecognitionEvent(
             santri_id=santri.id,
             track_id=track_id_val,
@@ -300,6 +390,7 @@ async def record_ai_attendance(
             similarity_score=req.similarity_score,
             is_matched=True,
             event_type=ev_type,
+            reason=reason_recheck,
             lokasi_kamera=lokasi_kamera,
             created_at=now_dt,
         )
@@ -307,19 +398,23 @@ async def record_ai_attendance(
         await db.flush()
         await db.commit()
 
-        return build_absensi_response(existing)
+        existing_payload = build_absensi_response(existing).model_dump()
+        return {
+            "success": True,
+            "recorded": True,
+            "already_recorded": True,
+            "event_type": ev_type,
+            "code": "ALREADY_RECORDED",
+            "reason": reason_recheck,
+            **existing_payload,
+            "data": existing_payload,
+        }
 
-    # 4. Tentukan status tepat waktu vs terlambat
-    toleransi_parts = [int(p) for p in settings.JAM_MASUK_TOLERANSI.split(":")]
-    toleransi_time = time(toleransi_parts[0], toleransi_parts[1], toleransi_parts[2] if len(toleransi_parts) > 2 else 0)
-    
-    current_time = now_dt.time()
-    attendance_status = StatusKehadiran.TERLAMBAT if current_time > toleransi_time else StatusKehadiran.HADIR
-
-    # 5. Buat entri presensi baru
+    # 5. Buat entri presensi baru yang terhubung ke jadwal_id
     absensi = AbsensiSantri(
         santri_id=santri.id,
         kelas_id=santri.kelas_id,
+        jadwal_id=matched_jadwal_id,
         kamera_id=resolved_kamera_id,
         tanggal=today,
         waktu_masuk=now_dt,
@@ -330,6 +425,22 @@ async def record_ai_attendance(
     )
     db.add(absensi)
 
+    mapel_nama = (
+        matched_jadwal.mata_pelajaran.nama
+        if matched_jadwal and matched_jadwal.mata_pelajaran
+        else None
+    )
+    guru_nama = (
+        matched_jadwal.guru.nama_lengkap
+        if matched_jadwal and matched_jadwal.guru
+        else None
+    )
+    reason_ok = (
+        f"Presensi tercatat pada jadwal {mapel_nama} ({guru_nama or 'Guru'})"
+        if mapel_nama
+        else "Presensi berhasil dicatat"
+    )
+
     # 6. Catat peristiwa pengenalan ke recognition_events
     rec_event = RecognitionEvent(
         santri_id=santri.id,
@@ -339,6 +450,7 @@ async def record_ai_attendance(
         similarity_score=req.similarity_score,
         is_matched=True,
         event_type="attendance_in",
+        reason=reason_ok,
         lokasi_kamera=lokasi_kamera,
         created_at=now_dt,
     )
@@ -358,11 +470,13 @@ async def record_ai_attendance(
             judul=f"Anak Hadir ({status_label})",
             pesan=(
                 f"Alhamdulillah, ananda {santri.nama_lengkap} ({kelas_nama}) telah terdeteksi hadir "
+                f"{f'pada pelajaran {mapel_nama} ' if mapel_nama else ''}"
                 f"melalui AI CCTV pada pukul {waktu_str} WIB (Status: {status_label})."
             ),
             data_json={
                 "santri_id": santri.id,
                 "absensi_id": absensi.id,
+                "jadwal_id": matched_jadwal_id,
                 "waktu": waktu_str,
                 "status": attendance_status.value,
                 "confidence_score": req.confidence_score,
@@ -377,12 +491,15 @@ async def record_ai_attendance(
         entity_type="absensi_santri",
         entity_id=absensi.id,
         detail=(
-            f"AI mendeteksi kehadiran {santri.nama_lengkap} (NIS: {santri.nis}) "
+            f"AI mendeteksi kehadiran {santri.nama_lengkap} (NIS: {santri.nis}, Jadwal ID: {matched_jadwal_id or '-'}) "
             f"dengan skor kesamaan {req.similarity_score or 0:.2f}. Status: {attendance_status.value}"
         ),
     ))
 
-    logger.info(f"AI Attendance logged: Santri {santri.nama_lengkap} ({attendance_status.value})")
+    logger.info(
+        f"AI Attendance logged: Santri {santri.nama_lengkap} "
+        f"(Jadwal ID: {matched_jadwal_id}, Status: {attendance_status.value})"
+    )
 
     await db.commit()
 
@@ -392,13 +509,25 @@ async def record_ai_attendance(
             select(AbsensiSantri)
             .options(
                 joinedload(AbsensiSantri.santri).joinedload(Santri.kelas),
+                joinedload(AbsensiSantri.jadwal).joinedload(Jadwal.mata_pelajaran),
+                joinedload(AbsensiSantri.jadwal).joinedload(Jadwal.guru),
                 joinedload(AbsensiSantri.kamera),
             )
             .where(AbsensiSantri.id == absensi.id)
         )
     ).scalar_one()
 
-    return build_absensi_response(reloaded)
+    payload_out = build_absensi_response(reloaded).model_dump()
+    return {
+        "success": True,
+        "recorded": True,
+        "already_recorded": False,
+        "event_type": "attendance_in",
+        "code": "RECORDED",
+        "reason": reason_ok,
+        **payload_out,
+        "data": payload_out,
+    }
 
 
 @router.post("/manual", response_model=AbsensiSantriResponse)
@@ -681,6 +810,7 @@ async def list_recognition_events(
             "similarity_score": it.similarity_score,
             "is_matched": it.is_matched,
             "event_type": it.event_type,
+            "reason": it.reason,
             "snapshot_path": it.snapshot_path,
             "created_at": it.created_at,
         })
