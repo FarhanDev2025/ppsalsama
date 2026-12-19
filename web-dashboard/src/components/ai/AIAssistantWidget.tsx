@@ -25,6 +25,40 @@ interface AIAssistantResponse {
   suggested_questions?: string[];
 }
 
+const FAB_SIZE = 56;
+const SAFE_MARGIN = 16;
+const DRAG_THRESHOLD_PX = 5;
+const FAB_STORAGE_KEY = 'pesantren_ai_fab_position_v1';
+
+interface FabPosition {
+  x: number;
+  y: number;
+}
+
+const clampFabPosition = (x: number, y: number): FabPosition => {
+  if (typeof window === 'undefined') return { x, y };
+  const maxX = Math.max(SAFE_MARGIN, window.innerWidth - FAB_SIZE - SAFE_MARGIN);
+  const maxY = Math.max(SAFE_MARGIN, window.innerHeight - FAB_SIZE - SAFE_MARGIN);
+  return {
+    x: Math.min(Math.max(x, SAFE_MARGIN), maxX),
+    y: Math.min(Math.max(y, SAFE_MARGIN), maxY),
+  };
+};
+
+const loadInitialFabPosition = (): FabPosition => {
+  if (typeof window === 'undefined') return { x: 24, y: 24 };
+  try {
+    const raw = localStorage.getItem(FAB_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
+        return clampFabPosition(parsed.x, parsed.y);
+      }
+    }
+  } catch (_) {}
+  return clampFabPosition(window.innerWidth - FAB_SIZE - 24, window.innerHeight - FAB_SIZE - 24);
+};
+
 export const AIAssistantWidget: React.FC = () => {
   const { user } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
@@ -34,7 +68,92 @@ export const AIAssistantWidget: React.FC = () => {
   const [messages, setMessages] = useState<Message[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const rawRole = (user?.role || (user as any)?.role_nama || 'admin').toLowerCase();
+  const [fabPos, setFabPos] = useState<FabPosition>(() => loadInitialFabPosition());
+  const [isDragging, setIsDragging] = useState(false);
+  const [viewport, setViewport] = useState(() =>
+    typeof window !== 'undefined'
+      ? { w: window.innerWidth, h: window.innerHeight }
+      : { w: 1280, h: 720 }
+  );
+  const justDraggedRef = useRef(false);
+
+  // Jaga posisi tetap di dalam viewport saat ukuran jendela berubah
+  useEffect(() => {
+    const handleResize = () => {
+      setViewport({ w: window.innerWidth, h: window.innerHeight });
+      setFabPos((prev) => clampFabPosition(prev.x, prev.y));
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
+
+  const handleFabPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const startX = fabPos.x;
+    const startY = fabPos.y;
+    let hasMoved = false;
+    let latestPos = { x: startX, y: startY };
+
+    setIsDragging(true);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - startClientX;
+      const dy = moveEvent.clientY - startClientY;
+      if (!hasMoved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
+        hasMoved = true;
+      }
+      if (hasMoved) {
+        latestPos = clampFabPosition(startX + dx, startY + dy);
+        setFabPos(latestPos);
+      }
+    };
+
+    const handlePointerUp = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      setIsDragging(false);
+
+      if (hasMoved) {
+        justDraggedRef.current = true;
+        try {
+          localStorage.setItem(FAB_STORAGE_KEY, JSON.stringify(latestPos));
+        } catch (_) {}
+        setTimeout(() => {
+          justDraggedRef.current = false;
+        }, 100);
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+  };
+
+  const handleFabClick = () => {
+    if (justDraggedRef.current) return;
+    setIsOpen(true);
+  };
+
+  // Hitung posisi panel chat agar mengikuti sisi layar tombol dan tidak terpotong
+  const panelWidth = Math.min(420, Math.max(280, viewport.w - SAFE_MARGIN * 2));
+  const panelHeight = Math.min(620, Math.max(360, viewport.h - SAFE_MARGIN * 2));
+  const isRightHalf = fabPos.x + FAB_SIZE / 2 >= viewport.w / 2;
+  const isBottomHalf = fabPos.y + FAB_SIZE / 2 >= viewport.h / 2;
+  const rawPanelLeft = isRightHalf ? fabPos.x + FAB_SIZE - panelWidth : fabPos.x;
+  const rawPanelTop = isBottomHalf ? fabPos.y + FAB_SIZE - panelHeight : fabPos.y;
+  const panelLeft = Math.min(
+    Math.max(rawPanelLeft, SAFE_MARGIN),
+    Math.max(SAFE_MARGIN, viewport.w - panelWidth - SAFE_MARGIN)
+  );
+  const panelTop = Math.min(
+    Math.max(rawPanelTop, SAFE_MARGIN),
+    Math.max(SAFE_MARGIN, viewport.h - panelHeight - SAFE_MARGIN)
+  );
+
+  const rawRole = String(user?.role || (user as any)?.role_nama || 'admin').toLowerCase();
   const role = rawRole === 'wali_santri' ? 'wali' : rawRole;
 
   // Role info badge config
@@ -207,52 +326,57 @@ export const AIAssistantWidget: React.FC = () => {
         }
       `}</style>
 
-      {/* ── Floating Launcher Button (Bottom Right) ── */}
+      {/* ── Floating Circular Draggable Launcher Button ── */}
       {!isOpen && (
         <button
-          onClick={() => setIsOpen(true)}
+          type="button"
+          onPointerDown={handleFabPointerDown}
+          onClick={handleFabClick}
+          title="Tanya Asisten AI (geser untuk memindahkan)"
+          aria-label="Tanya Asisten AI (geser untuk memindahkan)"
           style={{
             position: 'fixed',
-            bottom: '24px',
-            right: '28px',
+            top: `${fabPos.y}px`,
+            left: `${fabPos.x}px`,
+            width: `${FAB_SIZE}px`,
+            height: `${FAB_SIZE}px`,
+            padding: 0,
             zIndex: 999,
             display: 'flex',
             alignItems: 'center',
-            gap: '10px',
-            padding: '12px 20px 12px 16px',
-            borderRadius: '999px',
+            justifyContent: 'center',
+            borderRadius: '50%',
             background: 'linear-gradient(135deg, #0B3B24 0%, #062E1B 100%)',
             color: '#FFFFFF',
             border: '2px solid #D4AF37',
-            cursor: 'pointer',
-            animation: 'pulseGlowButton 3.5s ease-in-out infinite',
-            transition: 'transform 0.2s ease',
+            cursor: isDragging ? 'grabbing' : 'grab',
+            touchAction: 'none',
+            userSelect: 'none',
+            animation: isDragging ? 'none' : 'pulseGlowButton 3.5s ease-in-out infinite',
+            transition: isDragging ? 'none' : 'transform 0.2s ease',
+            boxShadow: '0 8px 24px rgba(11, 59, 36, 0.45)',
           }}
-          onMouseEnter={(e) => (e.currentTarget.style.transform = 'translateY(-2px) scale(1.03)')}
-          onMouseLeave={(e) => (e.currentTarget.style.transform = 'translateY(0) scale(1)')}
+          onMouseEnter={(e) => {
+            if (!isDragging) e.currentTarget.style.transform = 'scale(1.06)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.transform = 'scale(1)';
+          }}
         >
-          <div
+          <Sparkles size={24} color="#FDE68A" />
+          <span
             style={{
-              width: '32px',
-              height: '32px',
+              position: 'absolute',
+              top: '2px',
+              right: '2px',
+              width: '12px',
+              height: '12px',
               borderRadius: '50%',
-              backgroundColor: 'rgba(212, 175, 55, 0.25)',
-              border: '1px solid #D4AF37',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
+              backgroundColor: '#4ADE80',
+              border: '2px solid #062E1B',
+              boxShadow: '0 0 6px #4ADE80',
             }}
-          >
-            <Sparkles size={18} color="#FDE68A" />
-          </div>
-          <div style={{ textAlign: 'left' }}>
-            <div style={{ fontSize: '0.86rem', fontWeight: 800, letterSpacing: '0.02em', color: '#FFF4C2' }}>
-              Tanya Asisten AI
-            </div>
-            <div style={{ fontSize: '0.68rem', color: 'rgba(255, 255, 255, 0.75)', fontWeight: 500 }}>
-              {roleConfig.title} • Online
-            </div>
-          </div>
+          />
         </button>
       )}
 
@@ -261,12 +385,10 @@ export const AIAssistantWidget: React.FC = () => {
         <div
           style={{
             position: 'fixed',
-            bottom: '24px',
-            right: '24px',
-            width: '420px',
-            maxWidth: 'calc(100vw - 32px)',
-            height: '620px',
-            maxHeight: 'calc(100vh - 48px)',
+            top: `${panelTop}px`,
+            left: `${panelLeft}px`,
+            width: `${panelWidth}px`,
+            height: `${panelHeight}px`,
             backgroundColor: '#FFFFFF',
             borderRadius: '24px',
             boxShadow: '0 25px 60px -15px rgba(11, 59, 36, 0.35), 0 10px 25px -5px rgba(0, 0, 0, 0.15)',
