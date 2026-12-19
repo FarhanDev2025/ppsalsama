@@ -58,18 +58,30 @@ mobile-app/ios/Flutter/Flutter.podspec
 # Database
 *.db
 *.sqlite3
+*.sqlite3.bak
 
 # Logs
 *.log
 logs/
 
 # AI Models (large files)
+*.bin
+*.pth
+*.onnx
+*.pt
+*.weights
 ai-engine/models/*.pt
 ai-engine/models/*.onnx
 ai-engine/models/*.pth
 
+# Uploads / temporary images
+backend/uploads/
+ai-engine/storage/
+
 # Environment
 .env
+.env.*
+!.env.example
 .env.local
 .env.production
 
