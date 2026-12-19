@@ -15,8 +15,9 @@ import {
   AlertTriangle,
   FileText,
   RotateCcw,
+  RefreshCw,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, getApiBaseUrl } from '../services/api';
 import { DrillDownStatsModal } from '../components/dashboard/DrillDownStatsModal';
 import type { DrillDownType } from '../components/dashboard/DrillDownStatsModal';
 import { AttendanceDetailsModal } from '../components/dashboard/AttendanceDetailsModal';
@@ -299,6 +300,36 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
   const [recentDateLabel, setRecentDateLabel] = useState<string>(() =>
     new Date().toISOString().slice(0, 10)
   );
+  const [previewKamera, setPreviewKamera] = useState<{
+    id: number;
+    nama: string;
+    lokasi: string;
+    online: boolean;
+    fps?: number | null;
+  } | null>(null);
+  const [previewStreamError, setPreviewStreamError] = useState<boolean>(false);
+  const [previewStreamKey, setPreviewStreamKey] = useState<number>(() => Date.now());
+
+  const fetchCameraLiveStatus = async (isActiveCheck: () => boolean) => {
+    try {
+      const liveRes = await api.get<any>('/kamera/live-status');
+      if (!isActiveCheck() || !liveRes) return;
+
+      const cams = Array.isArray(liveRes.cameras) ? liveRes.cameras : [];
+      const activeCam = cams.find((c: any) => c.online) || cams[0] || null;
+      setPreviewKamera(activeCam);
+      if (activeCam?.online) {
+        setPreviewStreamError(false);
+      }
+      setStats((prev) => ({
+        ...prev,
+        total_kamera: toSafeNumber(liveRes.total_kamera, prev.total_kamera),
+        kamera_aktif: toSafeNumber(liveRes.kamera_aktif, prev.kamera_aktif),
+      }));
+    } catch {
+      // Fallback aman ke nilai dari /dashboard/stats
+    }
+  };
 
   useEffect(() => {
     // Memanggil endpoint statistik utama /dashboard/stats?... dengan fallback /dashboard/summary
@@ -367,8 +398,13 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
     };
 
     fetchStats();
+    fetchCameraLiveStatus(() => active);
+    const camInterval = setInterval(() => {
+      fetchCameraLiveStatus(() => active);
+    }, 10000);
     return () => {
       active = false;
+      clearInterval(camInterval);
     };
   }, [period, selectedDate, selectedMonth, selectedYear, selectedSemester]);
 
@@ -419,20 +455,24 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
           boxShadow: 'var(--shadow-sm)',
         }}
       >
-        {/* Left: CCTV Status & Telemetry Badge */}
+        {/* Left: CCTV Status & Telemetry Badge (Live Synced with Backend 8000 / CV Lab 8765) */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-          <div
+          <button
+            type="button"
+            onClick={() => onNavigate('cctv_live')}
+            title="Buka Halaman CCTV Live"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
               gap: '8px',
               padding: '6px 14px',
               borderRadius: 'var(--radius-full)',
-              backgroundColor: '#f0fdf4',
-              border: '1px solid #bbf7d0',
+              backgroundColor: stats.kamera_aktif > 0 ? '#f0fdf4' : '#fffbeb',
+              border: stats.kamera_aktif > 0 ? '1px solid #bbf7d0' : '1px solid #fde68a',
               fontSize: '0.80rem',
               fontWeight: 700,
-              color: '#166534',
+              color: stats.kamera_aktif > 0 ? '#166534' : '#92400e',
+              cursor: 'pointer',
             }}
           >
             <span
@@ -440,14 +480,18 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
                 width: '8px',
                 height: '8px',
                 borderRadius: '50%',
-                backgroundColor: '#22c55e',
-                boxShadow: '0 0 8px #22c55e',
+                backgroundColor: stats.kamera_aktif > 0 ? '#22c55e' : '#f59e0b',
+                boxShadow: stats.kamera_aktif > 0 ? '0 0 8px #22c55e' : '0 0 6px #f59e0b',
                 display: 'inline-block',
               }}
             />
             <Video size={15} />
-            <span>CCTV 1 Aktif</span>
-          </div>
+            <span>
+              {stats.kamera_aktif > 0
+                ? `CCTV ${stats.kamera_aktif} Aktif`
+                : `Kamera Standby (0 / ${stats.total_kamera})`}
+            </span>
+          </button>
 
           <div
             style={{
@@ -762,10 +806,14 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
               <div style={{ fontSize: '1.9rem', fontWeight: 800, color: 'var(--text-main)', marginBottom: '6px' }}>
                 {stats.kamera_aktif} / {stats.total_kamera} <span style={{ fontSize: '0.95rem', fontWeight: 500, color: 'var(--emerald-600)' }}>Online</span>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', fontSize: '0.78rem', color: 'var(--emerald-700)', fontWeight: 600 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', fontSize: '0.78rem', color: stats.kamera_aktif > 0 ? 'var(--emerald-700)' : '#92400e', fontWeight: 600 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Activity size={14} color="#16a34a" />
-                  <span>{stats.kamera_aktif > 0 ? 'Proxy Backend 8000 / CV Lab 8765' : 'Belum ada stream kamera aktif'}</span>
+                  <Activity size={14} color={stats.kamera_aktif > 0 ? '#16a34a' : '#d97706'} />
+                  <span>
+                    {stats.kamera_aktif > 0
+                      ? `${previewKamera?.nama || 'Proxy Backend 8000 / CV Lab 8765'}${previewKamera?.fps ? ` (${previewKamera.fps} FPS)` : ''}`
+                      : 'Kamera belum aktif / offline'}
+                  </span>
                 </div>
                 <span style={{ color: 'var(--text-secondary)', fontSize: '0.74rem', whiteSpace: 'nowrap' }}>Status &rarr;</span>
               </div>
@@ -1576,63 +1624,118 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
         </div>
 
         {/* Right: Camera Telemetry & Hardware Widget */}
-        <div className="card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          <div>
-            <h3 style={{ fontSize: '1.10rem', fontWeight: 800, color: 'var(--text-main)' }}>
-              Status IP Camera & AI Engine
-            </h3>
-            <p style={{ fontSize: '0.80rem', color: 'var(--text-secondary)' }}>
-              Telemetri perangkat kamera CCTV dan inferensi lokal
-            </p>
+        <div className="card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+            <div>
+              <h3 style={{ fontSize: '1.10rem', fontWeight: 800, color: 'var(--text-main)' }}>
+                Status IP Camera &amp; AI Engine
+              </h3>
+              <p style={{ fontSize: '0.80rem', color: 'var(--text-secondary)' }}>
+                Preview stream melalui proxy Backend (8000) &amp; telemetri lokal
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('cctv_live')}
+              className="btn btn-sm btn-outline"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap' }}
+            >
+              <span>Buka CCTV Live</span>
+              <ArrowUpRight size={14} />
+            </button>
           </div>
 
-          {/* Camera Frame Preview */}
+          {/* Single Unified Camera Preview Container */}
           <div
             style={{
-              height: '190px',
+              height: '220px',
               borderRadius: 'var(--radius-md)',
               backgroundColor: '#0f172a',
-              backgroundImage: 'radial-gradient(circle at 50% 50%, #1e293b 0%, #0f172a 100%)',
               position: 'relative',
               overflow: 'hidden',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              border: '1px solid rgba(255, 255, 255, 0.10)',
+              border: stats.kamera_aktif > 0
+                ? '1.5px solid rgba(16, 185, 129, 0.45)'
+                : '1px solid rgba(255, 255, 255, 0.12)',
             }}
           >
-            {stats.kamera_aktif > 0 ? (
-              <>
-                {/* Camera Overlay HUD */}
-                <div style={{ position: 'absolute', top: '10px', left: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#22c55e', animation: 'pulseGlow 2s infinite' }} />
-                  <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#ffffff', letterSpacing: '0.04em' }}>LIVE • CCTV AKTIF</span>
-                </div>
-                <div style={{ position: 'absolute', top: '10px', right: '12px', fontSize: '0.70rem', color: '#10b981', fontWeight: 700 }}>
-                  Inferensi CPU Aktif
-                </div>
-
+            {stats.kamera_aktif > 0 && previewKamera ? (
+              previewStreamError ? (
                 <div style={{ textAlign: 'center', color: '#ffffff', padding: '16px' }}>
-                  <Video size={32} color="var(--emerald-400)" style={{ margin: '0 auto 6px' }} />
-                  <div style={{ fontSize: '0.82rem', fontWeight: 700 }}>AI Inference Engine Terhubung</div>
-                  <div style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.6)' }}>
-                    {stats.kamera_aktif} Kamera CCTV Aktif Terhubung
+                  <Video size={28} color="#fbbf24" style={{ margin: '0 auto 8px' }} />
+                  <div style={{ fontSize: '0.86rem', fontWeight: 700 }}>
+                    {previewKamera.nama} Aktif (Preview Sedang Menghubungkan)
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '10px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewStreamError(false);
+                        setPreviewStreamKey(Date.now());
+                      }}
+                      className="btn btn-sm btn-gold"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                    >
+                      <RefreshCw size={13} /> Muat Ulang Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('cctv_live')}
+                      className="btn btn-sm btn-secondary"
+                    >
+                      Buka CCTV Live
+                    </button>
                   </div>
                 </div>
-
-                <div style={{ position: 'absolute', bottom: '10px', left: '12px', fontSize: '0.68rem', color: 'rgba(255, 255, 255, 0.70)' }}>
-                  Model: YOLOv8n + Deep SORT + ArcFace
-                </div>
-              </>
+              ) : (
+                <>
+                  <img
+                    key={previewStreamKey}
+                    src={`${getApiBaseUrl()}/kamera/${previewKamera.id}/live-feed?skip_frames=2&conf=0.5&t=${previewStreamKey}`}
+                    alt={previewKamera.nama}
+                    style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+                    onLoad={() => setPreviewStreamError(false)}
+                    onError={() => setPreviewStreamError(true)}
+                  />
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: '10px',
+                      left: '10px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      backgroundColor: 'rgba(2, 6, 23, 0.72)',
+                      padding: '4px 10px',
+                      borderRadius: 'var(--radius-full)',
+                      border: '1px solid rgba(255, 255, 255, 0.16)',
+                    }}
+                  >
+                    <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: '#22c55e' }} />
+                    <span style={{ fontSize: '0.70rem', fontWeight: 700, color: '#ffffff' }}>
+                      LIVE • {previewKamera.nama}
+                    </span>
+                  </div>
+                </>
+              )
             ) : (
-              <div style={{ textAlign: 'center', color: 'rgba(255, 255, 255, 0.75)', padding: '16px' }}>
-                <Video size={28} color="#f87171" style={{ margin: '0 auto 6px', opacity: 0.8 }} />
+              <div style={{ textAlign: 'center', color: 'rgba(255, 255, 255, 0.80)', padding: '16px' }}>
+                <Video size={28} color="#f87171" style={{ margin: '0 auto 6px', opacity: 0.85 }} />
                 <div style={{ fontSize: '0.86rem', fontWeight: 700, color: '#ffffff' }}>
-                  Menunggu koneksi kamera CCTV...
+                  Kamera Belum Aktif / Menunggu Mulai Kamera
                 </div>
-                <div style={{ fontSize: '0.72rem', color: 'rgba(255, 255, 255, 0.5)', marginTop: '2px' }}>
-                  Belum ada feed kamera yang aktif
+                <div style={{ fontSize: '0.72rem', color: 'rgba(255, 255, 255, 0.58)', marginTop: '4px', marginBottom: '12px' }}>
+                  Nyalakan kamera pada CV Lab (port 8765) atau halaman CCTV Live.
                 </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('cctv_live')}
+                  className="btn btn-sm btn-gold"
+                >
+                  Buka CCTV Live &rarr;
+                </button>
               </div>
             )}
           </div>
@@ -1641,8 +1744,8 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '0.84rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: '8px', borderBottom: '1px solid var(--border-subtle)' }}>
               <span style={{ color: 'var(--text-secondary)' }}>Status Koneksi Kamera:</span>
-              <span style={{ fontWeight: 700, color: stats.kamera_aktif > 0 ? 'var(--emerald-700)' : 'var(--gold-600)' }}>
-                {stats.kamera_aktif > 0 ? `${stats.kamera_aktif} Kamera Online` : 'Menunggu Kamera'}
+              <span style={{ fontWeight: 700, color: stats.kamera_aktif > 0 ? '#15803d' : '#b45309' }}>
+                {stats.kamera_aktif > 0 ? `Online / Aktif (${stats.kamera_aktif} Kamera)` : 'Offline / Menunggu Kamera'}
               </span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', paddingBottom: '8px', borderBottom: '1px solid var(--border-subtle)' }}>
@@ -1657,7 +1760,7 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
               <span style={{ color: 'var(--text-secondary)' }}>Model Biometrik:</span>
-              <span style={{ fontWeight: 700, color: 'var(--emerald-700)' }}>ArcFace 512-d L2</span>
+              <span style={{ fontWeight: 700, color: 'var(--emerald-700)' }}>YOLOv8n + Deep SORT + ArcFace</span>
             </div>
           </div>
         </div>

@@ -15,7 +15,7 @@ from loguru import logger
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import allow_admin, allow_admin_guru
+from app.core.security import allow_admin, allow_admin_guru, allow_all
 from app.models.models import (
     KameraCCTV, StatusKamera,
     AuditLog, Notifikasi, NotifikasiTipe, User, Role, UserStatus,
@@ -26,6 +26,55 @@ from app.schemas.schemas import (
 )
 
 router = APIRouter()
+
+
+def is_cv_lab_camera(stream_url: Optional[str]) -> bool:
+    """Return True when stream_url targets the local CV Lab service (port 8765) or preview endpoint."""
+    url = (stream_url or "").strip().lower()
+    return (
+        ":8765" in url
+        or "/api/preview.mjpg" in url
+        or url in ("0", "cv_lab", "webcam")
+    )
+
+
+async def probe_cv_lab_live_status(timeout_seconds: float = 1.5) -> dict:
+    """Query CV Lab /api/status (port 8765) non-blockingly to determine real runtime camera state."""
+    base_url = os.environ.get("CV_LAB_URL") or getattr(settings, "CV_LAB_URL", "http://127.0.0.1:8765")
+    status_url = f"{base_url.rstrip('/')}/api/status"
+    try:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+            resp = await client.get(status_url)
+        if resp.status_code != 200:
+            return {"reachable": False, "running": False, "state": "unreachable"}
+        data = resp.json() if isinstance(resp.json(), dict) else {}
+        cam_state = str(data.get("state") or "").strip().lower()
+        return {
+            "reachable": True,
+            "running": cam_state == "running",
+            "state": cam_state or "unknown",
+            "mode": data.get("mode"),
+            "backend": data.get("backend"),
+            "preview_fps": data.get("preview_fps"),
+            "ai_fps": data.get("ai_fps"),
+            "error": data.get("error"),
+        }
+    except Exception:
+        return {"reachable": False, "running": False, "state": "unreachable"}
+
+
+def resolve_effective_kamera_status(kamera: KameraCCTV, cv_status: Optional[dict]) -> str:
+    """Compute effective camera status combining static DB field with live CV Lab status."""
+    raw_status = kamera.status.value if hasattr(kamera.status, "value") else str(kamera.status)
+    if not kamera.is_active:
+        return StatusKamera.INACTIVE.value
+    if is_cv_lab_camera(kamera.stream_url) and cv_status is not None:
+        if cv_status.get("running"):
+            return StatusKamera.ACTIVE.value
+        if cv_status.get("reachable"):
+            return StatusKamera.INACTIVE.value
+        return StatusKamera.ERROR.value
+    return raw_status
 
 
 @router.get("/", response_model=dict)
@@ -75,9 +124,24 @@ async def list_kamera(
     result = await db.execute(query)
     items = result.scalars().all()
 
+    has_cv_lab = any(is_cv_lab_camera(k.stream_url) and k.is_active for k in items)
+    cv_status = await probe_cv_lab_live_status() if has_cv_lab else None
+
+    serialized = []
+    for k in items:
+        item_resp = KameraResponse.model_validate(k).model_dump()
+        if is_cv_lab_camera(k.stream_url) and k.is_active and cv_status is not None:
+            item_resp["status"] = resolve_effective_kamera_status(k, cv_status)
+            if cv_status.get("running") and cv_status.get("preview_fps"):
+                item_resp["fps"] = int(round(float(cv_status["preview_fps"])))
+            if cv_status.get("running"):
+                item_resp["last_error"] = None
+        serialized.append(item_resp)
+
     return {
         "success": True,
-        "data": [KameraResponse.model_validate(k) for k in items],
+        "data": serialized,
+        "cv_lab_live": cv_status,
         "pagination": {
             "total": total,
             "page": page,
@@ -165,6 +229,45 @@ async def _proxy_cv_lab_mjpeg_response(
             await client.aclose()
 
     return StreamingResponse(stream_chunks(), media_type=content_type)
+
+
+@router.get("/live-status", response_model=dict)
+async def get_all_kamera_live_status(
+    payload: dict = Depends(allow_all),
+    db: AsyncSession = Depends(get_db),
+):
+    """Status ringkas seluruh kamera termasuk status live aktual CV Lab (port 8765)."""
+    cams = (await db.execute(select(KameraCCTV).where(KameraCCTV.is_active == True).order_by(KameraCCTV.id.asc()))).scalars().all()
+    has_cv_lab = any(is_cv_lab_camera(k.stream_url) for k in cams)
+    cv_status = await probe_cv_lab_live_status() if has_cv_lab else None
+
+    kamera_items = []
+    online_count = 0
+    for k in cams:
+        eff_status = resolve_effective_kamera_status(k, cv_status)
+        is_online = eff_status == StatusKamera.ACTIVE.value
+        if is_online:
+            online_count += 1
+        fps_val = k.fps
+        if is_cv_lab_camera(k.stream_url) and cv_status and cv_status.get("running") and cv_status.get("preview_fps"):
+            fps_val = int(round(float(cv_status["preview_fps"])))
+        kamera_items.append({
+            "id": k.id,
+            "nama": k.nama,
+            "lokasi": k.lokasi,
+            "status": eff_status,
+            "online": is_online,
+            "fps": fps_val,
+            "is_cv_lab": is_cv_lab_camera(k.stream_url),
+        })
+
+    return {
+        "success": True,
+        "total_kamera": len(cams),
+        "kamera_aktif": online_count,
+        "cv_lab": cv_status,
+        "cameras": kamera_items,
+    }
 
 
 @router.get("/live-feed")
@@ -313,20 +416,33 @@ async def test_kamera(
     if not kamera:
         raise HTTPException(status_code=404, detail="Kamera tidak ditemukan")
 
-    try:
-        # Jalankan probe OpenCV di background worker thread dengan timeout
-        connected, msg, fps = await asyncio.wait_for(
-            asyncio.to_thread(_sync_test_opencv_stream, kamera.stream_url),
-            timeout=timeout_seconds,
-        )
-    except asyncio.TimeoutError:
-        connected = False
-        msg = f"Koneksi kamera timeout setelah {timeout_seconds} detik"
-        fps = None
-    except Exception as e:
-        connected = False
-        msg = f"Gagal menguji kamera: {str(e)}"
-        fps = None
+    if is_cv_lab_camera(kamera.stream_url):
+        cv_status = await probe_cv_lab_live_status(timeout_seconds=min(float(timeout_seconds), 3.0))
+        connected = bool(cv_status.get("running"))
+        if connected:
+            fps = round(float(cv_status.get("preview_fps") or 15.0), 1)
+            msg = f"Kamera CV Lab aktif (state=running, mode={cv_status.get('mode')}, FPS={fps})"
+        elif cv_status.get("reachable"):
+            fps = None
+            msg = f"CV Lab port 8765 merespons tetapi kamera dalam keadaan {cv_status.get('state', 'stopped')}"
+        else:
+            fps = None
+            msg = "Layanan CV Lab (port 8765) belum dapat dihubungi."
+    else:
+        try:
+            # Jalankan probe OpenCV di background worker thread dengan timeout
+            connected, msg, fps = await asyncio.wait_for(
+                asyncio.to_thread(_sync_test_opencv_stream, kamera.stream_url),
+                timeout=timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            connected = False
+            msg = f"Koneksi kamera timeout setelah {timeout_seconds} detik"
+            fps = None
+        except Exception as e:
+            connected = False
+            msg = f"Gagal menguji kamera: {str(e)}"
+            fps = None
 
     if connected:
         kamera.status = StatusKamera.ACTIVE
@@ -380,17 +496,20 @@ async def get_kamera_live_feed(
 @router.get("/{kamera_id}/status", response_model=dict)
 async def get_kamera_status(
     kamera_id: int,
-    payload: dict = Depends(allow_admin),
+    payload: dict = Depends(allow_admin_guru),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Dapatkan status terkini dan waktu koneksi terakhir kamera CCTV.
-    Dapat diakses oleh: Admin saja.
+    Dapatkan status terkini (termasuk probe live CV Lab 8765) kamera CCTV.
+    Dapat diakses oleh: Admin dan Guru.
     """
     result = await db.execute(select(KameraCCTV).where(KameraCCTV.id == kamera_id))
     kamera = result.scalar_one_or_none()
     if not kamera:
         raise HTTPException(status_code=404, detail="Kamera tidak ditemukan")
+
+    cv_status = await probe_cv_lab_live_status() if is_cv_lab_camera(kamera.stream_url) else None
+    eff_status = resolve_effective_kamera_status(kamera, cv_status)
 
     return {
         "id": kamera.id,
@@ -398,8 +517,11 @@ async def get_kamera_status(
         "lokasi": kamera.lokasi,
         "tipe": kamera.tipe.value if hasattr(kamera.tipe, 'value') else kamera.tipe,
         "protokol": kamera.protokol.value if hasattr(kamera.protokol, 'value') else kamera.protokol,
-        "status": kamera.status.value if hasattr(kamera.status, 'value') else kamera.status,
+        "status": eff_status,
+        "online": eff_status == StatusKamera.ACTIVE.value,
+        "live_state": cv_status.get("state") if cv_status else eff_status,
+        "cv_lab": cv_status,
         "is_active": kamera.is_active,
         "last_connected": kamera.last_connected,
-        "last_error": kamera.last_error,
+        "last_error": None if eff_status == StatusKamera.ACTIVE.value else kamera.last_error,
     }
