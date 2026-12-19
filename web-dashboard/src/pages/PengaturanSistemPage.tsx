@@ -246,29 +246,57 @@ const ToggleSwitch: React.FC<{ label: string; description: string; checked: bool
   </div>
 );
 
+const SETTINGS_STORAGE_KEY = 'pesantren_ai_ui_settings_v1';
+
 // ─── Main Component ────────────────────────────────────────────────────────────
 export const PengaturanSistemPage: React.FC = () => {
-  const [settings, setSettings] = useState({ ...DEFAULTS });
+  const [settings, setSettings] = useState(() => {
+    try {
+      const saved = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return { ...DEFAULTS, ...parsed };
+      }
+    } catch (_) {}
+    return { ...DEFAULTS };
+  });
   const [isSaving, setIsSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
-  const [hariAktif, setHariAktif] = useState<string[]>(DEFAULTS.presensi_hari_aktif);
+  const [hariAktif, setHariAktif] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed.presensi_hari_aktif)) return parsed.presensi_hari_aktif;
+      }
+    } catch (_) {}
+    return DEFAULTS.presensi_hari_aktif;
+  });
 
   const updateSetting = <K extends keyof typeof DEFAULTS>(key: K, value: typeof DEFAULTS[K]) => {
-    setSettings((prev) => ({ ...prev, [key]: value }));
+    setSettings((prev: typeof DEFAULTS) => ({ ...prev, [key]: value }));
   };
 
   const handleReset = () => {
     setSettings({ ...DEFAULTS });
     setHariAktif([...DEFAULTS.presensi_hari_aktif]);
+    try {
+      localStorage.removeItem(SETTINGS_STORAGE_KEY);
+    } catch (_) {}
     setSavedAt(null);
   };
 
   const handleSave = async () => {
     setIsSaving(true);
-    // Simulate API PATCH call
-    await new Promise((r) => setTimeout(r, 1200));
-    setIsSaving(false);
-    setSavedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
+    try {
+      localStorage.setItem(
+        SETTINGS_STORAGE_KEY,
+        JSON.stringify({ ...settings, presensi_hari_aktif: hariAktif })
+      );
+      setSavedAt(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const toggleHari = (hari: string) => {
@@ -342,9 +370,28 @@ export const PengaturanSistemPage: React.FC = () => {
             style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
           >
             {isSaving ? <Loader size={16} style={{ animation: 'spin 0.8s linear infinite' }} /> : <Save size={16} />}
-            {isSaving ? 'Menyimpan...' : 'Simpan Pengaturan'}
+            {isSaving ? 'Menyimpan...' : 'Simpan Preferensi Lokal'}
           </button>
         </div>
+      </div>
+
+      <div
+        style={{
+          padding: '14px 18px',
+          borderRadius: 'var(--radius-md)',
+          backgroundColor: '#eff6ff',
+          border: '1px solid #bfdbfe',
+          color: '#1e3a8a',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '10px',
+          fontSize: '0.84rem',
+        }}
+      >
+        <Info size={18} color="#2563eb" style={{ flexShrink: 0 }} />
+        <span>
+          <strong>Catatan Integrasi:</strong> Parameter inti AI (YOLOv8n-face 640px, Deep SORT Spatial-Temporal, ArcFace 512-d) dan Geofence dikunci di sisi Backend/CV Lab. Halaman ini menyimpan preferensi tampilan secara lokal di browser.
+        </span>
       </div>
 
       {/* ── Section 1: ArcFace AI ─────────────────────────────────────────── */}
@@ -722,8 +769,12 @@ export const PengaturanSistemPage: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <Info size={18} color="var(--emerald-700)" />
           <div>
-            <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--emerald-800)' }}>Perubahan Belum Tersimpan</div>
-            <div style={{ fontSize: '0.76rem', color: 'var(--emerald-600)' }}>Klik "Simpan Pengaturan" untuk menerapkan semua perubahan ke sistem AI</div>
+            <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--emerald-800)' }}>
+              {savedAt ? `Preferensi Lokal Tersimpan (${savedAt})` : 'Preferensi Tampilan Lokal Browser'}
+            </div>
+            <div style={{ fontSize: '0.76rem', color: 'var(--emerald-600)' }}>
+              Menyimpan preferensi ke browser ini (parameter inti AI dikunci di Backend / CV Lab)
+            </div>
           </div>
         </div>
         <div style={{ display: 'flex', gap: '12px' }}>
@@ -741,7 +792,7 @@ export const PengaturanSistemPage: React.FC = () => {
             style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
           >
             {isSaving ? <Loader size={16} style={{ animation: 'spin 0.8s linear infinite' }} /> : <Save size={16} />}
-            {isSaving ? 'Menyimpan...' : 'Simpan Pengaturan'}
+            {isSaving ? 'Menyimpan...' : 'Simpan Preferensi Lokal'}
           </button>
         </div>
       </div>

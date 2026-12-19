@@ -9,6 +9,7 @@ import {
   Trash2,
   X,
   BellOff,
+  Menu,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { AccountSettingsModal } from '../common/AccountSettingsModal';
@@ -17,6 +18,8 @@ import { api } from '../../services/api';
 interface HeaderProps {
   currentTab: string;
   onNavigate?: (tab: string) => void;
+  onToggleSidebar?: () => void;
+  isSidebarOpen?: boolean;
 }
 
 interface HeaderNotification {
@@ -29,18 +32,110 @@ interface HeaderNotification {
 
 const INITIAL_NOTIFICATIONS: HeaderNotification[] = [];
 
-export const Header: React.FC<HeaderProps> = ({ currentTab, onNavigate }) => {
+export const Header: React.FC<HeaderProps> = ({
+  currentTab,
+  onNavigate,
+  onToggleSidebar,
+  isSidebarOpen,
+}) => {
   const { user, logout } = useAuth();
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [notifications, setNotifications] = useState<HeaderNotification[]>(INITIAL_NOTIFICATIONS);
   const [isNotifOpen, setIsNotifOpen] = useState<boolean>(false);
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false);
+  const [santriMatches, setSantriMatches] = useState<any[]>([]);
+  const [searchLoading, setSearchLoading] = useState<boolean>(false);
   const notifRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLDivElement>(null);
 
-  // Fetch real notifications from Backend on load
+  const normalizedRole = String(user?.role || (user as any)?.role_nama || 'admin').toLowerCase();
+  const canSearchSantri = normalizedRole === 'admin' || normalizedRole === 'guru';
+
+  const quickMenus = React.useMemo(() => {
+    if (normalizedRole === 'santri') {
+      return [
+        { id: 'santri_dashboard', label: 'Beranda Santri' },
+        { id: 'presensi_santri', label: 'Riwayat Presensi Saya' },
+        { id: 'jadwal', label: 'Jadwal KBM Pelajaran' },
+        { id: 'perizinan', label: 'Surat Izin Keluar/Sakit' },
+        { id: 'prestasi', label: 'Rekapan Nilai & Ujian' },
+        { id: 'notifikasi', label: 'Pengumuman Pondok' },
+      ];
+    }
+    if (normalizedRole === 'wali' || normalizedRole === 'wali_santri') {
+      return [
+        { id: 'wali_dashboard', label: 'Monitoring Putra/Putri' },
+        { id: 'presensi_santri', label: 'Riwayat Presensi Anak' },
+        { id: 'jadwal', label: 'Jadwal Pelajaran Ananda' },
+        { id: 'perizinan', label: 'Surat Izin & Jemput' },
+        { id: 'prestasi', label: 'Rekapan Nilai & Ujian Ananda' },
+        { id: 'notifikasi', label: 'Laporan & Notifikasi' },
+      ];
+    }
+    if (normalizedRole === 'guru') {
+      return [
+        { id: 'guru_dashboard', label: 'Dashboard Guru' },
+        { id: 'santri', label: 'Data Santri Binaan' },
+        { id: 'presensi_santri', label: 'Presensi Kelas yang Diampu' },
+        { id: 'jadwal', label: 'Jadwal Mengajar' },
+        { id: 'perizinan', label: 'Perizinan' },
+        { id: 'laporan', label: 'Rekap Laporan' },
+      ];
+    }
+    return [
+      { id: 'dashboard', label: 'Dashboard Utama' },
+      { id: 'cctv_live', label: 'Live CCTV AI' },
+      { id: 'santri', label: 'Data Santri' },
+      { id: 'face_enrollment', label: 'Registrasi Wajah' },
+      { id: 'presensi_santri', label: 'Monitoring Presensi' },
+      { id: 'kamera_config', label: 'Konfigurasi Kamera' },
+      { id: 'kelas_mapel', label: 'Kelas & Mapel' },
+      { id: 'jadwal', label: 'Jadwal Belajar' },
+      { id: 'laporan', label: 'Rekap & Laporan' },
+      { id: 'pengaturan_sistem', label: 'Pengaturan Sistem' },
+    ];
+  }, [normalizedRole]);
+
+  const filteredQuickMenus = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return quickMenus.filter((m) => m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)).slice(0, 4);
+  }, [quickMenus, searchQuery]);
+
   useEffect(() => {
+    const q = searchQuery.trim();
+    if (!canSearchSantri || q.length < 2) {
+      setSantriMatches([]);
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(async () => {
+      setSearchLoading(true);
+      try {
+        const res = await api.get<any>(`/santri/?search=${encodeURIComponent(q)}&per_page=5`);
+        if (!active) return;
+        const list = Array.isArray(res) ? res : res?.data || [];
+        setSantriMatches(Array.isArray(list) ? list : []);
+      } catch {
+        if (active) setSantriMatches([]);
+      } finally {
+        if (active) setSearchLoading(false);
+      }
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [canSearchSantri, searchQuery]);
+
+  // Fetch real notifications from Backend on load & real-time updates
+  useEffect(() => {
+    let isMounted = true;
     const fetchNotifications = async () => {
       try {
         const res = await api.get<any>('/notifikasi/');
+        if (!isMounted) return;
         const raw = Array.isArray(res) ? res : (res?.data || res?.items || []);
         if (Array.isArray(raw)) {
           const mapped: HeaderNotification[] = raw.map((n: any) => {
@@ -70,11 +165,35 @@ export const Header: React.FC<HeaderProps> = ({ currentTab, onNavigate }) => {
           setNotifications([]);
         }
       } catch {
-        setNotifications([]);
+        if (isMounted) setNotifications([]);
       }
     };
 
     fetchNotifications();
+
+    // Polling aktif setiap 5 detik agar notifikasi & badge unread terdorong otomatis tanpa klik/refresh
+    const intervalId = setInterval(fetchNotifications, 5000);
+
+    // Koneksi WebSocket ke backend untuk update instan
+    let ws: WebSocket | null = null;
+    try {
+      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsHost = window.location.hostname || 'localhost';
+      const wsPort = window.location.port === '5173' ? '8000' : (window.location.port || '8000');
+      const wsUrl = `${wsProtocol}//${wsHost}:${wsPort}/api/v1/notifikasi/ws`;
+      ws = new WebSocket(wsUrl);
+      ws.onmessage = () => {
+        if (isMounted) fetchNotifications();
+      };
+    } catch (_) {}
+
+    return () => {
+      isMounted = false;
+      clearInterval(intervalId);
+      if (ws) {
+        try { ws.close(); } catch (_) {}
+      }
+    };
   }, []);
 
   // Close dropdown on outside click
@@ -82,6 +201,9 @@ export const Header: React.FC<HeaderProps> = ({ currentTab, onNavigate }) => {
     const handleClickOutside = (event: MouseEvent) => {
       if (notifRef.current && !notifRef.current.contains(event.target as Node)) {
         setIsNotifOpen(false);
+      }
+      if (searchRef.current && !searchRef.current.contains(event.target as Node)) {
+        setIsSearchOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -158,46 +280,91 @@ export const Header: React.FC<HeaderProps> = ({ currentTab, onNavigate }) => {
         boxShadow: 'var(--shadow-sm)',
       }}
     >
-      {/* Left: Breadcrumbs & Page Title */}
-      <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flexShrink: 1, paddingRight: '16px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-          <span style={{ fontWeight: 700, color: 'var(--emerald-800)', whiteSpace: 'nowrap' }}>ABSENSI PPSALSAMA</span>
-          <span>/</span>
-          <span style={{ color: 'var(--gold-600)', fontWeight: 600, whiteSpace: 'nowrap' }}>{currentTab.replace('_', ' ').toUpperCase()}</span>
+      {/* Left: Menu Toggle & Breadcrumbs & Page Title */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '14px', minWidth: 0, flexShrink: 1, paddingRight: '16px' }}>
+        {onToggleSidebar && (
+          <button
+            onClick={onToggleSidebar}
+            style={{
+              background: isSidebarOpen ? 'var(--emerald-100)' : 'var(--bg-app)',
+              border: isSidebarOpen ? '1px solid var(--emerald-400)' : '1px solid var(--border-subtle)',
+              borderRadius: 'var(--radius-md)',
+              width: '42px',
+              height: '42px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: isSidebarOpen ? 'var(--emerald-800)' : 'var(--text-main)',
+              cursor: 'pointer',
+              flexShrink: 0,
+              boxShadow: 'var(--shadow-sm)',
+              transition: 'all var(--transition-fast)',
+            }}
+            title="Buka / Tutup Menu Navigasi"
+          >
+            <Menu size={20} />
+          </button>
+        )}
+
+        <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+            <span style={{ fontWeight: 700, color: 'var(--emerald-800)', whiteSpace: 'nowrap' }}>ABSENSI PPSALSAMA</span>
+            <span>/</span>
+            <span style={{ color: 'var(--gold-600)', fontWeight: 600, whiteSpace: 'nowrap' }}>{currentTab.replace('_', ' ').toUpperCase()}</span>
+          </div>
+          <h1
+            style={{
+              fontSize: '1.20rem',
+              fontWeight: 800,
+              color: 'var(--text-main)',
+              letterSpacing: '-0.02em',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {getBreadcrumbTitle(currentTab)}
+          </h1>
         </div>
-        <h1
-          style={{
-            fontSize: '1.20rem',
-            fontWeight: 800,
-            color: 'var(--text-main)',
-            letterSpacing: '-0.02em',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          {getBreadcrumbTitle(currentTab)}
-        </h1>
       </div>
 
-      {/* Center: Search Bar */}
-      <div style={{ display: 'flex', alignItems: 'center' }}>
+      {/* Center: Quick Search Bar */}
+      <div ref={searchRef} className="header-search-wrap" style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
             backgroundColor: 'var(--bg-app)',
-            padding: '8px 16px',
+            padding: '8px 14px',
             borderRadius: 'var(--radius-full)',
-            border: '1px solid var(--border-subtle)',
-            width: '280px',
+            border: isSearchOpen ? '1px solid var(--emerald-500)' : '1px solid var(--border-subtle)',
+            width: '100%',
           }}
         >
           <Search size={16} color="var(--text-muted)" />
           <input
             type="text"
-            placeholder="Cari santri, NIS, kelas..."
+            value={searchQuery}
+            onFocus={() => setIsSearchOpen(true)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setIsSearchOpen(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && searchQuery.trim()) {
+                if (filteredQuickMenus.length > 0) {
+                  onNavigate?.(filteredQuickMenus[0].id);
+                  setIsSearchOpen(false);
+                } else if (canSearchSantri) {
+                  onNavigate?.('santri');
+                  setIsSearchOpen(false);
+                }
+              } else if (e.key === 'Escape') {
+                setIsSearchOpen(false);
+              }
+            }}
+            placeholder={canSearchSantri ? 'Cari menu, santri, NIS...' : 'Cari menu cepat...'}
             style={{
               border: 'none',
               background: 'transparent',
@@ -207,7 +374,126 @@ export const Header: React.FC<HeaderProps> = ({ currentTab, onNavigate }) => {
               width: '100%',
             }}
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setSantriMatches([]);
+              }}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: 'var(--text-muted)',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                padding: 0,
+              }}
+              title="Bersihkan pencarian"
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
+
+        {isSearchOpen && searchQuery.trim().length > 0 && (
+          <div
+            style={{
+              position: 'absolute',
+              top: '46px',
+              left: 0,
+              right: 0,
+              minWidth: '280px',
+              backgroundColor: '#ffffff',
+              borderRadius: 'var(--radius-lg)',
+              boxShadow: 'var(--shadow-lg)',
+              border: '1px solid var(--border-subtle)',
+              zIndex: 1000,
+              overflow: 'hidden',
+            }}
+          >
+            {filteredQuickMenus.length > 0 && (
+              <div style={{ padding: '6px' }}>
+                <div style={{ fontSize: '0.70rem', fontWeight: 700, color: 'var(--text-muted)', padding: '4px 10px', textTransform: 'uppercase' }}>
+                  Navigasi Cepat
+                </div>
+                {filteredQuickMenus.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      onNavigate?.(m.id);
+                      setIsSearchOpen(false);
+                      setSearchQuery('');
+                    }}
+                    style={{
+                      width: '100%',
+                      textAlign: 'left',
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: 'transparent',
+                      cursor: 'pointer',
+                      fontSize: '0.84rem',
+                      fontWeight: 600,
+                      color: 'var(--text-main)',
+                    }}
+                  >
+                    Buka: {m.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {canSearchSantri && searchQuery.trim().length >= 2 && (
+              <div style={{ padding: '6px', borderTop: filteredQuickMenus.length > 0 ? '1px solid var(--border-subtle)' : 'none' }}>
+                <div style={{ fontSize: '0.70rem', fontWeight: 700, color: 'var(--text-muted)', padding: '4px 10px', textTransform: 'uppercase' }}>
+                  Santri Terdaftar {searchLoading ? '(Mencari...)' : ''}
+                </div>
+                {santriMatches.length === 0 && !searchLoading ? (
+                  <div style={{ padding: '8px 10px', fontSize: '0.80rem', color: 'var(--text-muted)' }}>
+                    Tidak ada santri cocok.
+                  </div>
+                ) : (
+                  santriMatches.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        onNavigate?.('santri');
+                        setIsSearchOpen(false);
+                      }}
+                      style={{
+                        width: '100%',
+                        textAlign: 'left',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        border: 'none',
+                        background: 'transparent',
+                        cursor: 'pointer',
+                        fontSize: '0.82rem',
+                        color: 'var(--text-main)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                      }}
+                    >
+                      <span style={{ fontWeight: 700 }}>{s.nama_lengkap}</span>
+                      <span style={{ color: 'var(--text-muted)', fontFamily: 'monospace' }}>{s.nis}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+
+            {filteredQuickMenus.length === 0 && (!canSearchSantri || searchQuery.trim().length < 2) && (
+              <div style={{ padding: '12px', fontSize: '0.80rem', color: 'var(--text-muted)', textAlign: 'center' }}>
+                {canSearchSantri ? 'Ketik minimal 2 huruf untuk mencari data santri.' : 'Tidak ada menu yang cocok.'}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Right: Notifications & Admin Profile */}
@@ -473,7 +759,7 @@ export const Header: React.FC<HeaderProps> = ({ currentTab, onNavigate }) => {
               border: '2px solid #D4AF37',
             }}
           >
-            {!user?.foto_profil && (user?.username?.charAt(0).toUpperCase() || 'A')}
+            {!user?.foto_profil && ((String(user?.username || user?.nama_lengkap || 'A').charAt(0).toUpperCase()) || 'A')}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column' }}>
             <span style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--text-main)' }}>

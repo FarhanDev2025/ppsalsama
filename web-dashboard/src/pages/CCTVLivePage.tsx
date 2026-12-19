@@ -10,9 +10,19 @@ import {
   Activity,
   Sliders,
   CheckCircle2,
+  Copy,
+  AlertTriangle,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, getApiBaseUrl } from '../services/api';
 import type { KameraCCTV, ApiResponse, PresensiRecord } from '../types';
+
+const isProxyRequiredCamera = (streamUrl?: string): boolean => {
+  const url = (streamUrl || '').trim().toLowerCase();
+  if (!url) return true;
+  if (url.startsWith('rtsp://') || url === '0' || /^\d+$/.test(url)) return true;
+  // Stream internal CV Lab (port 8765) wajib lewat proxy backend 8000 agar bebas 403 cross-origin
+  return url.includes(':8765') || url.includes('127.0.0.1') || url.includes('localhost');
+};
 
 export const CCTVLivePage: React.FC = () => {
   // 1. Data state (Strictly initialized to empty arrays, NO dummy data)
@@ -22,57 +32,124 @@ export const CCTVLivePage: React.FC = () => {
 
   // 2. Control and status states
   const [loading, setLoading] = useState<boolean>(true);
+  const [logsLoading, setLogsLoading] = useState<boolean>(false);
   const [isBackendConnected, setIsBackendConnected] = useState<boolean>(true);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [streamUrl, setStreamUrl] = useState<string>('');
   const [skipFrames, setSkipFrames] = useState<number>(2);
-  const [confThreshold, setConfThreshold] = useState<number>(0.55);
+  const [confThreshold, setConfThreshold] = useState<number>(0.50);
+  const [streamError, setStreamError] = useState<boolean>(false);
+  const [useProxy, setUseProxy] = useState<boolean>(true);
+  const [streamKey, setStreamKey] = useState<number>(Date.now());
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
 
-  // Fetch real data from Backend API
-  const fetchCCTVData = useCallback(async () => {
-    setLoading(true);
+  const showToast = useCallback((type: 'success' | 'info' | 'error', message: string) => {
+    setFeedback({ type, message });
+  }, []);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setFeedback(null), 3500);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
+  // Fetch detection logs standalone
+  const fetchDetectionLogs = useCallback(async (manual = false) => {
+    setLogsLoading(true);
     try {
-      // 1. Fetch real cameras from API
-      const camRes = await api.get<ApiResponse<KameraCCTV[]>>('/kamera/?per_page=50');
-      if (camRes && camRes.data && Array.isArray(camRes.data) && camRes.data.length > 0) {
-        setKameras(camRes.data);
-        const activeCam = camRes.data.find((c) => c.is_active) || camRes.data[0];
-        setSelectedKamera(activeCam);
-        setStreamUrl(activeCam.stream_url || '');
-        setIsPlaying(Boolean(activeCam.is_active));
-      } else {
-        setKameras([]);
-        setSelectedKamera(null);
-        setStreamUrl('');
-        setIsPlaying(false);
-      }
-
-      // 2. Fetch real detection logs from API
       const logRes = await api.get<ApiResponse<PresensiRecord[]>>('/presensi-santri/?per_page=15');
       if (logRes && logRes.data && Array.isArray(logRes.data)) {
         setDetectionLogs(logRes.data);
       } else {
         setDetectionLogs([]);
       }
+      if (manual) {
+        showToast('success', 'Log deteksi presensi berhasil disegarkan.');
+      }
+    } catch (err) {
+      if (manual) {
+        showToast('error', 'Gagal memuat ulang log deteksi dari backend.');
+      }
+    } finally {
+      setLogsLoading(false);
+    }
+  }, [showToast]);
+
+  // Fetch real data from Backend API
+  const fetchCCTVData = useCallback(async (manual = false) => {
+    setLoading(true);
+    try {
+      // 1. Fetch real cameras from API
+      const camRes = await api.get<any>('/kamera/?per_page=50');
+      let camList: KameraCCTV[] = [];
+      if (Array.isArray(camRes)) {
+        camList = camRes;
+      } else if (camRes && Array.isArray(camRes.data)) {
+        camList = camRes.data;
+      }
+
+      if (camList.length > 0) {
+        setKameras(camList);
+        const activeCam =
+          (selectedKamera ? camList.find((c) => c.id === selectedKamera.id) : null) ||
+          camList.find((c) => c.is_active) ||
+          camList[0];
+        setSelectedKamera(activeCam);
+        setStreamUrl(activeCam.stream_url || '');
+        setUseProxy(true);
+        setIsPlaying(Boolean(activeCam.is_active));
+        setStreamError(false);
+        setStreamKey(Date.now());
+      } else {
+        setKameras([]);
+        setSelectedKamera(null);
+        setStreamUrl('');
+        setIsPlaying(false);
+        setStreamError(false);
+      }
+
+      // 2. Fetch real detection logs from API
+      await fetchDetectionLogs(false);
 
       setIsBackendConnected(true);
+      if (manual) {
+        showToast('success', `Koneksi CCTV diperbarui (${camList.length} kamera terdaftar).`);
+      }
     } catch (err) {
       console.error('Gagal mengambil data CCTV dari backend:', err);
-      // Clean slate on error: strictly empty arrays
       setKameras([]);
       setSelectedKamera(null);
       setDetectionLogs([]);
       setStreamUrl('');
       setIsPlaying(false);
       setIsBackendConnected(false);
+      if (manual) {
+        showToast('error', 'Gagal terhubung ke backend port 8000.');
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetchDetectionLogs, selectedKamera, showToast]);
 
   useEffect(() => {
-    fetchCCTVData();
-  }, [fetchCCTVData]);
+    fetchCCTVData(false);
+  }, []);
+
+  // Real-time polling for attendance logs while stream is active
+  useEffect(() => {
+    if (!isPlaying) return;
+    const interval = setInterval(async () => {
+      try {
+        const logRes = await api.get<ApiResponse<PresensiRecord[]>>('/presensi-santri/?per_page=15');
+        if (logRes && logRes.data && Array.isArray(logRes.data)) {
+          setDetectionLogs(logRes.data);
+        }
+      } catch (e) {
+        // Ignore transient polling error
+      }
+    }, 3500);
+    return () => clearInterval(interval);
+  }, [isPlaying]);
 
   // Handle camera switch
   const handleSelectCamera = (camId: string) => {
@@ -80,12 +157,96 @@ export const CCTVLivePage: React.FC = () => {
     if (cam) {
       setSelectedKamera(cam);
       setStreamUrl(cam.stream_url || '');
-      setIsPlaying(cam.is_active);
+      setUseProxy(true);
+      setIsPlaying(Boolean(cam.is_active));
+      setStreamError(false);
+      setStreamKey(Date.now());
+      showToast('info', `Beralih ke kamera "${cam.nama}".`);
     }
   };
 
+  const handleToggleStream = () => {
+    if (!selectedKamera) return;
+    const nextPlaying = !isPlaying;
+    setIsPlaying(nextPlaying);
+    setStreamError(false);
+    if (nextPlaying) {
+      setUseProxy(true);
+      setStreamKey(Date.now());
+      showToast('success', `Live stream "${selectedKamera.nama}" dimulai.`);
+    } else {
+      showToast('info', `Live stream "${selectedKamera.nama}" dijeda.`);
+    }
+  };
+
+  const handleReconnect = () => {
+    setUseProxy(true);
+    setStreamError(false);
+    setIsPlaying(true);
+    setStreamKey(Date.now());
+    showToast('info', 'Menghubungkan ulang stream via proxy backend (port 8000)...');
+  };
+
+  const handleCopyUrl = async () => {
+    if (!streamUrl) return;
+    try {
+      await navigator.clipboard.writeText(streamUrl);
+      showToast('success', 'URL stream berhasil disalin.');
+    } catch {
+      showToast('info', `URL kamera: ${streamUrl}`);
+    }
+  };
+
+  const forceProxy = selectedKamera ? isProxyRequiredCamera(selectedKamera.stream_url) : true;
+
+  const getActiveStreamUrl = () => {
+    if (!selectedKamera) return '';
+    if (useProxy || forceProxy) {
+      return `${getApiBaseUrl()}/kamera/${selectedKamera.id}/live-feed?skip_frames=${skipFrames}&conf=${confThreshold}&t=${streamKey}`;
+    }
+    return selectedKamera.stream_url;
+  };
+
+  const isCvLabCamera = (selectedKamera?.stream_url || '').includes('8765');
+
   return (
     <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+      {/* Toast Feedback */}
+      {feedback && (
+        <div
+          style={{
+            position: 'fixed',
+            top: '20px',
+            right: '24px',
+            zIndex: 9999,
+            padding: '12px 18px',
+            borderRadius: 'var(--radius-md)',
+            backgroundColor:
+              feedback.type === 'success'
+                ? 'var(--emerald-800)'
+                : feedback.type === 'error'
+                  ? '#b91c1c'
+                  : '#0f172a',
+            color: '#ffffff',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            fontSize: '0.86rem',
+            fontWeight: 700,
+            boxShadow: 'var(--shadow-lg)',
+          }}
+        >
+          {feedback.type === 'success' ? (
+            <CheckCircle2 size={16} />
+          ) : feedback.type === 'error' ? (
+            <AlertTriangle size={16} />
+          ) : (
+            <Activity size={16} />
+          )}
+          <span>{feedback.message}</span>
+        </div>
+      )}
+
       {/* Header Panel */}
       <div
         className="card"
@@ -119,18 +280,19 @@ export const CCTVLivePage: React.FC = () => {
             </h2>
           </div>
           <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-            Streaming inferensi multi-object tracking (Deep SORT) dan face recognition (ArcFace) real-time
+            Streaming inferensi YOLOv8n-face, tracking Deep SORT (Spatial-Temporal), dan pengenalan wajah ArcFace real-time
           </p>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           {/* Camera Selector Dropdown */}
           {kameras.length > 0 && (
             <select
               value={selectedKamera ? String(selectedKamera.id) : ''}
               onChange={(e) => handleSelectCamera(e.target.value)}
               className="form-select"
-              style={{ width: '220px', fontSize: '0.84rem', fontWeight: 600 }}
+              style={{ minWidth: '200px', maxWidth: '260px', fontSize: '0.84rem', fontWeight: 600 }}
+              aria-label="Pilih Kamera CCTV"
             >
               {kameras.map((k) => (
                 <option key={k.id} value={k.id}>
@@ -140,8 +302,41 @@ export const CCTVLivePage: React.FC = () => {
             </select>
           )}
 
+          {/* AI Inference Stream / Proxy Mode Control */}
+          {selectedKamera && (
+            <button
+              type="button"
+              onClick={() => {
+                if (forceProxy) {
+                  handleReconnect();
+                  return;
+                }
+                const nextProxy = !useProxy;
+                setUseProxy(nextProxy);
+                setStreamError(false);
+                setStreamKey(Date.now());
+                showToast(
+                  'info',
+                  nextProxy
+                    ? 'Beralih ke Proxy Backend (Port 8000).'
+                    : 'Beralih ke URL kamera langsung.'
+                );
+              }}
+              className={`btn btn-sm ${useProxy || forceProxy ? 'btn-gold' : 'btn-secondary'}`}
+              style={{ fontSize: '0.78rem', padding: '8px 12px' }}
+              title={
+                forceProxy
+                  ? 'Kamera ini dialirkan aman melalui Proxy Backend port 8000'
+                  : 'Beralih antara Proxy Backend 8000 atau Stream Langsung'
+              }
+            >
+              {useProxy || forceProxy ? '⚡ Proxy AI Backend (8000): AKTIF' : '🌐 Stream Langsung'}
+            </button>
+          )}
+
           <button
-            onClick={() => setIsPlaying(!isPlaying)}
+            type="button"
+            onClick={handleToggleStream}
             disabled={!selectedKamera}
             className={`btn ${isPlaying ? 'btn-primary' : 'btn-gold'}`}
             style={{ opacity: !selectedKamera ? 0.6 : 1, cursor: !selectedKamera ? 'not-allowed' : 'pointer' }}
@@ -151,7 +346,8 @@ export const CCTVLivePage: React.FC = () => {
           </button>
 
           <button
-            onClick={fetchCCTVData}
+            type="button"
+            onClick={() => fetchCCTVData(true)}
             disabled={loading}
             style={{
               padding: '10px',
@@ -171,7 +367,7 @@ export const CCTVLivePage: React.FC = () => {
       </div>
 
       {/* Main Video Stream Container & Controls */}
-      <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '24px' }}>
+      <div className="cctv-main-grid">
         {/* Video Canvas / Player Area */}
         <div
           style={{
@@ -216,7 +412,7 @@ export const CCTVLivePage: React.FC = () => {
                   }}
                 />
                 <span style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.78rem', letterSpacing: '0.04em' }}>
-                  LIVE • {selectedKamera.nama.toUpperCase()}
+                  LIVE • {String(selectedKamera?.nama || 'KAMERA').toUpperCase()}
                 </span>
               </div>
 
@@ -239,20 +435,92 @@ export const CCTVLivePage: React.FC = () => {
               </div>
 
               {/* Real Stream Image Feed */}
-              {streamUrl.startsWith('http') ? (
-                <img
-                  src={streamUrl}
-                  alt={selectedKamera.nama}
-                  style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                  onError={() => {
-                    // Fallback to waiting state if camera URL unreachable
-                    setIsPlaying(false);
-                  }}
-                />
+              {getActiveStreamUrl() ? (
+                <>
+                  <img
+                    key={streamKey}
+                    src={getActiveStreamUrl()}
+                    alt={selectedKamera.nama}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'contain',
+                      display: streamError ? 'none' : 'block',
+                    }}
+                    onLoad={() => setStreamError(false)}
+                    onError={() => {
+                      setStreamError(true);
+                    }}
+                  />
+
+                  {streamError && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        textAlign: 'center',
+                        padding: '24px',
+                        maxWidth: '520px',
+                        color: '#ffffff',
+                        zIndex: 5,
+                      }}
+                    >
+                      <VideoOff size={44} color="#f87171" style={{ marginBottom: '12px' }} />
+                      <div style={{ fontWeight: 800, fontSize: '1.1rem', marginBottom: '8px' }}>
+                        Tidak Dapat Memuat Video Stream Kamera
+                      </div>
+                      <div
+                        style={{
+                          fontFamily: 'monospace',
+                          fontSize: '0.78rem',
+                          background: 'rgba(0,0,0,0.5)',
+                          padding: '6px 12px',
+                          borderRadius: '6px',
+                          border: '1px solid rgba(255,255,255,0.15)',
+                          marginBottom: '12px',
+                          wordBreak: 'break-all',
+                        }}
+                      >
+                        {getActiveStreamUrl()}
+                      </div>
+                      <p
+                        style={{
+                          fontSize: '0.80rem',
+                          color: 'rgba(255, 255, 255, 0.78)',
+                          lineHeight: 1.5,
+                          marginBottom: '16px',
+                        }}
+                      >
+                        {isCvLabCamera
+                          ? 'Pastikan CV Lab (port 8765) sedang menyalakan kamera dalam mode aktif dan Backend FastAPI (port 8000) berjalan agar proxy /live-feed dapat mengalir.'
+                          : 'Pastikan server kamera (IP Webcam, DroidCam, atau kamera RTSP) sudah aktif dan dapat dijangkau oleh Backend port 8000.'}
+                      </p>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                        <button
+                          type="button"
+                          onClick={handleReconnect}
+                          className="btn btn-sm btn-gold"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                        >
+                          <RefreshCw size={14} /> Hubungkan Ulang
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => fetchCCTVData(true)}
+                          className="btn btn-sm btn-secondary"
+                        >
+                          Muat Ulang via Proxy Backend
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
               ) : (
                 <div style={{ textAlign: 'center', color: '#ffffff' }}>
                   <Activity size={40} color="var(--emerald-400)" style={{ margin: '0 auto 8px' }} />
-                  <div style={{ fontWeight: 700 }}>Stream RTSP Aktif: {selectedKamera.nama}</div>
+                  <div style={{ fontWeight: 700 }}>Stream Tidak Ditemukan: {selectedKamera.nama}</div>
                   <div style={{ fontSize: '0.78rem', color: 'rgba(255,255,255,0.6)', marginTop: '4px' }}>
                     {selectedKamera.stream_url}
                   </div>
@@ -273,17 +541,19 @@ export const CCTVLivePage: React.FC = () => {
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '8px',
                   color: '#ffffff',
                   backdropFilter: 'blur(10px)',
                   zIndex: 10,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.84rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.82rem' }}>
                   <ShieldCheck size={18} color="var(--gold-400)" />
-                  <span>Tracking AI: YOLOv8n + Deep SORT • Skip-Frames: 1:{skipFrames}</span>
+                  <span>YOLOv8n-face + Deep SORT • Skip-Frames: 1:{skipFrames}</span>
                 </div>
                 <span style={{ fontSize: '0.75rem', color: 'var(--gold-300)', fontWeight: 700 }}>
-                  Model: ArcFace 512-d Embedding
+                  ArcFace 512-d CPU
                 </span>
               </div>
             </>
@@ -341,14 +611,15 @@ export const CCTVLivePage: React.FC = () => {
                   {!isBackendConnected
                     ? 'Server backend tidak dapat dijangkau. Pastikan FastAPI aktif dan port terhubung.'
                     : kameras.length === 0
-                    ? 'Belum ada kamera CCTV yang terdaftar pada sistem. Tambahkan konfigurasi IP kamera di menu Pengaturan Kamera.'
-                    : 'Stream kamera saat ini dijeda atau offline. Klik "Mulai Stream" atau muat ulang koneksi.'}
+                      ? 'Belum ada kamera CCTV yang terdaftar pada sistem. Tambahkan konfigurasi IP kamera di menu Pengaturan Kamera.'
+                      : 'Stream kamera saat ini dijeda atau offline. Klik "Mulai Stream" atau muat ulang koneksi.'}
                 </p>
               </div>
 
-              <div style={{ display: 'flex', gap: '10px', marginTop: '8px' }}>
+              <div style={{ display: 'flex', gap: '10px', marginTop: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
                 <button
-                  onClick={fetchCCTVData}
+                  type="button"
+                  onClick={() => fetchCCTVData(true)}
                   className="btn btn-gold btn-sm"
                   style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                 >
@@ -370,47 +641,69 @@ export const CCTVLivePage: React.FC = () => {
               </h3>
             </div>
             <p style={{ fontSize: '0.80rem', color: 'var(--text-secondary)' }}>
-              Inferensi real-time hardware lokal berbasis respons server
+              Inferensi real-time hardware lokal melalui proxy backend (port 8000)
             </p>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
               <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: '6px' }}>
-                URL IP Camera Aktif:
+                URL Sumber Kamera (Read-Only):
               </label>
-              <input
-                type="text"
-                value={streamUrl}
-                onChange={(e) => setStreamUrl(e.target.value)}
-                placeholder="Menunggu URL dari backend API..."
-                style={{
-                  width: '100%',
-                  padding: '9px 12px',
-                  borderRadius: 'var(--radius-md)',
-                  border: '1px solid var(--border-subtle)',
-                  fontSize: '0.84rem',
-                  fontFamily: 'monospace',
-                  backgroundColor: 'var(--bg-app)',
-                }}
-              />
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <input
+                  type="text"
+                  value={streamUrl}
+                  readOnly
+                  placeholder="Menunggu URL dari backend API..."
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    padding: '9px 12px',
+                    borderRadius: 'var(--radius-md)',
+                    border: '1px solid var(--border-subtle)',
+                    fontSize: '0.82rem',
+                    fontFamily: 'monospace',
+                    backgroundColor: '#f8fafc',
+                    color: 'var(--text-secondary)',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={handleCopyUrl}
+                  disabled={!streamUrl}
+                  className="btn btn-secondary btn-sm"
+                  title="Salin URL sumber kamera"
+                  style={{ flexShrink: 0, padding: '9px 10px' }}
+                >
+                  <Copy size={14} />
+                </button>
+              </div>
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block', marginTop: '4px' }}>
+                Diubah melalui menu Konfigurasi Kamera. Stream browser selalu melalui Proxy Backend 8000.
+              </span>
             </div>
 
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: 700, marginBottom: '6px' }}>
                 <span>Rasio Skip-Frame CPU:</span>
-                <span style={{ color: 'var(--emerald-700)' }}>1 : {skipFrames} (Hemat beban CPU)</span>
+                <span style={{ color: 'var(--emerald-700)' }}>
+                  1 : {skipFrames} {skipFrames === 1 ? '(Setiap frame, paling responsif)' : '(Seimbang)'}
+                </span>
               </div>
               <input
                 type="range"
-                min="0"
-                max="4"
+                min="1"
+                max="2"
                 value={skipFrames}
-                onChange={(e) => setSkipFrames(Number(e.target.value))}
+                onChange={(e) => {
+                  setSkipFrames(Number(e.target.value));
+                  setStreamKey(Date.now());
+                }}
                 style={{ width: '100%', accentColor: 'var(--emerald-600)' }}
               />
               <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                YOLOv8 inferensi 1 frame, interpolasi gerak {skipFrames} frame via Deep SORT.
+                Deteksi wajah tiap {skipFrames} frame, gerak di antaranya diprediksi Kalman Filter.
               </span>
             </div>
 
@@ -422,10 +715,13 @@ export const CCTVLivePage: React.FC = () => {
               <input
                 type="range"
                 min="0.40"
-                max="0.80"
+                max="0.90"
                 step="0.05"
                 value={confThreshold}
-                onChange={(e) => setConfThreshold(Number(e.target.value))}
+                onChange={(e) => {
+                  setConfThreshold(Number(e.target.value));
+                  setStreamKey(Date.now());
+                }}
                 style={{ width: '100%', accentColor: 'var(--gold-500)' }}
               />
             </div>
@@ -452,7 +748,7 @@ export const CCTVLivePage: React.FC = () => {
 
       {/* Detection Logs Section */}
       <div className="card" style={{ padding: '24px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
           <div>
             <h3 style={{ fontSize: '1.10rem', fontWeight: 800, color: 'var(--text-main)' }}>
               Log Deteksi Presensi CCTV AI
@@ -462,9 +758,22 @@ export const CCTVLivePage: React.FC = () => {
             </p>
           </div>
 
-          <span className="badge badge-emerald">
-            <Activity size={14} /> Total: {detectionLogs.length} Log
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <button
+              type="button"
+              onClick={() => fetchDetectionLogs(true)}
+              disabled={logsLoading}
+              className="btn btn-secondary btn-sm"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              title="Muat ulang log deteksi presensi dari backend"
+            >
+              <RefreshCw size={14} className={logsLoading ? 'animate-spin' : ''} />
+              <span>{logsLoading ? 'Memuat...' : 'Refresh Log'}</span>
+            </button>
+            <span className="badge badge-emerald">
+              <Activity size={14} /> Total: {detectionLogs.length} Log
+            </span>
+          </div>
         </div>
 
         {/* Visual Empty State: 'Belum ada log deteksi' */}

@@ -9,8 +9,6 @@ import {
   ScanFace,
   Clock,
   ShieldCheck,
-  ChevronLeft,
-  ChevronRight,
   LogOut,
   Server,
   Layers,
@@ -22,6 +20,7 @@ import {
   FileCheck,
   Award,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import logoPesantren from '../../assets/logo_pesantren.jpg';
@@ -29,19 +28,30 @@ import logoPesantren from '../../assets/logo_pesantren.jpg';
 interface SidebarProps {
   activeTab: string;
   setActiveTab: (tab: string) => void;
-  collapsed: boolean;
-  setCollapsed: (collapsed: boolean) => void;
+  isOpen?: boolean;
+  setIsOpen?: (isOpen: boolean) => void;
+  collapsed?: boolean;
+  setCollapsed?: (collapsed: boolean) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   setActiveTab,
+  isOpen,
+  setIsOpen,
   collapsed,
   setCollapsed,
 }) => {
   const { user, logout } = useAuth();
 
-  const rawRole = (user?.role || (user as any)?.role_nama || 'admin').toLowerCase();
+  // Dukungan isOpen (overlay drawer) dengan fallback ke !collapsed
+  const isDrawerOpen = isOpen !== undefined ? isOpen : (collapsed !== undefined ? !collapsed : false);
+  const handleClose = () => {
+    if (setIsOpen) setIsOpen(false);
+    if (setCollapsed) setCollapsed(true);
+  };
+
+  const rawRole = String(user?.role || (user as any)?.role_nama || 'admin').toLowerCase();
   const role = rawRole === 'wali_santri' ? 'wali' : rawRole;
 
   const navigationSections = (() => {
@@ -96,9 +106,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           title: 'Portal Wali',
           items: [
             { id: 'wali_dashboard', label: 'Monitoring Putra/Putri', icon: HeartHandshake },
-            { id: 'teman_dan_guru', label: 'Teman Sekelas & Guru', icon: Users },
+            { id: 'teman_dan_guru', label: 'Teman Sekelas', icon: Users },
             { id: 'presensi_santri', label: 'Riwayat Presensi Anak', icon: Clock },
-            { id: 'perizinan', label: 'Pengajuan Izin Santri', icon: FileCheck },
+            { id: 'perizinan', label: 'Surat Izin & Jemput', icon: FileCheck },
             { id: 'prestasi', label: 'Rekapan Nilai & Ujian Ananda', icon: Award },
             { id: 'jadwal', label: 'Jadwal Pelajaran Ananda', icon: Calendar },
           ],
@@ -163,27 +173,32 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <aside
       style={{
-        width: collapsed ? '80px' : '280px',
-        minHeight: '100vh',
+        position: 'fixed',
+        top: 0,
+        left: 0,
+        bottom: 0,
+        height: '100vh',
+        width: '280px',
         backgroundColor: 'var(--bg-sidebar)',
         backgroundImage: 'linear-gradient(180deg, var(--emerald-900) 0%, var(--emerald-950) 100%)',
         color: 'var(--text-inverse)',
         display: 'flex',
         flexDirection: 'column',
-        transition: 'width var(--transition-normal)',
-        position: 'relative',
-        zIndex: 40,
-        boxShadow: '4px 0 24px rgba(0, 0, 0, 0.15)',
+        transform: isDrawerOpen ? 'translateX(0)' : 'translateX(-100%)',
+        transition: 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+        zIndex: 50,
+        boxShadow: isDrawerOpen ? '8px 0 36px rgba(0, 0, 0, 0.40)' : 'none',
         borderRight: '1px solid rgba(255, 255, 255, 0.08)',
+        pointerEvents: isDrawerOpen ? 'auto' : 'none',
       }}
     >
       {/* Brand Logo Header */}
       <div
         style={{
-          padding: collapsed ? '20px 12px' : '24px 20px',
+          padding: '24px 20px',
           display: 'flex',
           alignItems: 'center',
-          justifyContent: collapsed ? 'center' : 'space-between',
+          justifyContent: 'space-between',
           borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
         }}
       >
@@ -218,47 +233,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
             />
           </div>
 
-          {!collapsed && (
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <span
-                className="font-brand"
-                style={{
-                  fontSize: '0.96rem',
-                  fontWeight: 800,
-                  letterSpacing: '0.08em',
-                  background: 'linear-gradient(135deg, #FFF9D6 0%, #D4AF37 60%, #AA7C11 100%)',
-                  WebkitBackgroundClip: 'text',
-                  WebkitTextFillColor: 'transparent',
-                  lineHeight: 1.2,
-                }}
-              >
-                ABSENSI PPSALSAMA
-              </span>
-              <span
-                style={{
-                  fontSize: '0.68rem',
-                  fontWeight: 700,
-                  color: 'var(--gold-400)',
-                  letterSpacing: '0.12em',
-                  textTransform: 'uppercase',
-                  marginTop: '2px',
-                }}
-              >
-                SISTEM ABSENSI AI
-              </span>
-            </div>
-          )}
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            <span
+              className="font-brand"
+              style={{
+                fontSize: '0.96rem',
+                fontWeight: 800,
+                letterSpacing: '0.08em',
+                background: 'linear-gradient(135deg, #FFF9D6 0%, #D4AF37 60%, #AA7C11 100%)',
+                WebkitBackgroundClip: 'text',
+                WebkitTextFillColor: 'transparent',
+                lineHeight: 1.2,
+              }}
+            >
+              ABSENSI PPSALSAMA
+            </span>
+            <span
+              style={{
+                fontSize: '0.68rem',
+                fontWeight: 700,
+                color: 'var(--gold-400)',
+                letterSpacing: '0.12em',
+                textTransform: 'uppercase',
+                marginTop: '2px',
+              }}
+            >
+              SISTEM ABSENSI AI
+            </span>
+          </div>
         </div>
 
-        {/* Toggle Collapse Button */}
+        {/* Close Drawer Button */}
         <button
-          onClick={() => setCollapsed(!collapsed)}
+          onClick={handleClose}
           style={{
-            background: 'rgba(255, 255, 255, 0.10)',
+            background: 'rgba(255, 255, 255, 0.12)',
             border: 'none',
             borderRadius: 'var(--radius-sm)',
-            width: '28px',
-            height: '28px',
+            width: '32px',
+            height: '32px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -266,9 +279,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             cursor: 'pointer',
             transition: 'background var(--transition-fast)',
           }}
-          title={collapsed ? 'Perluas Sidebar' : 'Kecilkan Sidebar'}
+          title="Tutup Menu"
         >
-          {collapsed ? <ChevronRight size={18} /> : <ChevronLeft size={18} />}
+          <X size={18} />
         </button>
       </div>
 
@@ -277,7 +290,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         style={{
           flex: 1,
           overflowY: 'auto',
-          padding: collapsed ? '16px 8px' : '20px 14px',
+          padding: '20px 14px',
           display: 'flex',
           flexDirection: 'column',
           gap: '24px',
@@ -285,37 +298,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         {navigationSections.map((sec, secIdx) => (
           <div key={secIdx}>
-            {!collapsed && (
-              <div
-                style={{
-                  fontSize: '0.70rem',
-                  fontWeight: 700,
-                  color: 'var(--emerald-300)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.08em',
-                  marginBottom: '8px',
-                  paddingLeft: '12px',
-                  opacity: 0.8,
-                }}
-              >
-                {sec.title}
-              </div>
-            )}
+            <div
+              style={{
+                fontSize: '0.70rem',
+                fontWeight: 700,
+                color: 'var(--emerald-300)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.08em',
+                marginBottom: '8px',
+                paddingLeft: '12px',
+                opacity: 0.8,
+              }}
+            >
+              {sec.title}
+            </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              {sec.items.map((item) => {
+              {sec.items
+                .filter((item) => {
+                  // Pembatasan Khusus Role Santri: Jangan tampilkan menu Status & Edit Wajah AI / Registrasi Wajah
+                  if (role === 'santri') {
+                    const idLower = item.id.toLowerCase();
+                    const labelLower = item.label.toLowerCase();
+                    if (
+                      idLower === 'face_enrollment' ||
+                      idLower.includes('face') ||
+                      labelLower.includes('wajah') ||
+                      labelLower.includes('edit wajah') ||
+                      labelLower.includes('biometrik')
+                    ) {
+                      return false;
+                    }
+                  }
+                  return true;
+                })
+                .map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
 
                 return (
                   <button
                     key={item.id}
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      handleClose();
+                    }}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
                       gap: '12px',
-                      padding: collapsed ? '12px' : '10px 14px',
+                      padding: '10px 14px',
                       borderRadius: 'var(--radius-md)',
                       border: 'none',
                       background: isActive
@@ -326,21 +358,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       fontSize: '0.88rem',
                       cursor: 'pointer',
                       transition: 'all var(--transition-fast)',
-                      justifyContent: collapsed ? 'center' : 'flex-start',
+                      justifyContent: 'flex-start',
                       position: 'relative',
                       borderLeft: isActive ? '3px solid var(--gold-400)' : '3px solid transparent',
                     }}
-                    title={collapsed ? item.label : undefined}
+                    title={item.label}
                   >
                     <Icon size={20} color={isActive ? 'var(--gold-400)' : 'currentColor'} />
 
-                    {!collapsed && (
-                      <span style={{ flex: 1, textAlign: 'left', whiteSpace: 'nowrap' }}>
-                        {item.label}
-                      </span>
-                    )}
+                    <span style={{ flex: 1, textAlign: 'left', whiteSpace: 'nowrap' }}>
+                      {item.label}
+                    </span>
 
-                    {!collapsed && item.badge && (
+                    {item.badge && (
                       <span
                         style={{
                           fontSize: '0.65rem',
@@ -364,40 +394,38 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* System Hardware & Status Card */}
-      {!collapsed && (
-        <div
-          style={{
-            margin: '0 14px 16px 14px',
-            padding: '12px',
-            borderRadius: 'var(--radius-md)',
-            backgroundColor: 'rgba(2, 44, 34, 0.65)',
-            border: '1px solid rgba(16, 185, 129, 0.25)',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-            <Server size={16} color="var(--emerald-400)" />
-            <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#ffffff' }}>
-              Hardware Telemetri
-            </span>
-          </div>
-          <div style={{ fontSize: '0.70rem', color: 'rgba(255, 255, 255, 0.70)', lineHeight: 1.4 }}>
-            <div>CPU: Intel Core i3-N305 (8C)</div>
-            <div>AI: YOLOv8n + ArcFace CPU</div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '4px' }}>
-              <span
-                style={{
-                  width: '7px',
-                  height: '7px',
-                  borderRadius: '50%',
-                  backgroundColor: 'var(--emerald-400)',
-                  display: 'inline-block',
-                }}
-              />
-              <span style={{ color: 'var(--emerald-300)', fontWeight: 600 }}>Engine Online</span>
-            </div>
+      <div
+        style={{
+          margin: '0 14px 16px 14px',
+          padding: '12px',
+          borderRadius: 'var(--radius-md)',
+          backgroundColor: 'rgba(2, 44, 34, 0.65)',
+          border: '1px solid rgba(16, 185, 129, 0.25)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+          <Server size={16} color="var(--emerald-400)" />
+          <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#ffffff' }}>
+            Hardware Telemetri
+          </span>
+        </div>
+        <div style={{ fontSize: '0.70rem', color: 'rgba(255, 255, 255, 0.70)', lineHeight: 1.4 }}>
+          <div>CPU: Intel Core i3-N305 (8C)</div>
+          <div>CV: YOLOv8n + Deep SORT + ArcFace</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '4px' }}>
+            <span
+              style={{
+                width: '7px',
+                height: '7px',
+                borderRadius: '50%',
+                backgroundColor: 'var(--emerald-400)',
+                display: 'inline-block',
+              }}
+            />
+            <span style={{ color: 'var(--emerald-300)', fontWeight: 600 }}>Engine Online</span>
           </div>
         </div>
-      )}
+      </div>
 
       {/* User Footer Profile & Logout */}
       <div
@@ -406,38 +434,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
           borderTop: '1px solid rgba(255, 255, 255, 0.08)',
           display: 'flex',
           alignItems: 'center',
-          justifyContent: collapsed ? 'center' : 'space-between',
+          justifyContent: 'space-between',
         }}
       >
-        {!collapsed && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden' }}>
-            <div
-              style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '50%',
-                background: 'linear-gradient(135deg, var(--emerald-500) 0%, var(--emerald-700) 100%)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontWeight: 700,
-                color: '#ffffff',
-                fontSize: '0.85rem',
-                border: '2px solid var(--gold-400)',
-              }}
-            >
-              {user?.username?.charAt(0).toUpperCase() || 'A'}
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#ffffff' }}>
-                {user?.username || 'Administrator'}
-              </span>
-              <span style={{ fontSize: '0.70rem', color: 'var(--gold-300)' }}>
-                {user?.role?.toUpperCase() || 'ADMIN'}
-              </span>
-            </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden' }}>
+          <div
+            style={{
+              width: '36px',
+              height: '36px',
+              borderRadius: '50%',
+              background: 'linear-gradient(135deg, var(--emerald-500) 0%, var(--emerald-700) 100%)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontWeight: 700,
+              color: '#ffffff',
+              fontSize: '0.85rem',
+              border: '2px solid var(--gold-400)',
+            }}
+          >
+            {user?.username?.charAt(0).toUpperCase() || 'A'}
           </div>
-        )}
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#ffffff' }}>
+              {user?.username || 'Administrator'}
+            </span>
+            <span style={{ fontSize: '0.70rem', color: 'var(--gold-300)' }}>
+              {user?.role?.toUpperCase() || 'ADMIN'}
+            </span>
+          </div>
+        </div>
 
         <button
           onClick={logout}

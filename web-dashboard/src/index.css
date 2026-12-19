@@ -237,6 +237,12 @@ html, body {
   border: 1px solid #fca5a5;
 }
 
+.badge-blue {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
 .btn-secondary {
   background: #f1f5f9;
   color: var(--text-secondary);
@@ -415,5 +421,43 @@ html, body {
 
 .animate-pulse-glow {
   animation: pulseGlow 3s infinite ease-in-out;
+}
+
+@keyframes skeletonShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.skeleton-box {
+  background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.4s ease-in-out infinite;
+  border-radius: 8px;
+}
+
+/* --- Responsive Helpers for Demo Screens --- */
+.cctv-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 24px;
+}
+
+.header-search-wrap {
+  width: 280px;
+}
+
+@media (max-width: 1100px) {
+  .cctv-main-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .header-search-wrap {
+    width: 210px;
+  }
+}
+
+@media (max-width: 768px) {
+  .header-search-wrap {
+    display: none;
+  }
 }
 
