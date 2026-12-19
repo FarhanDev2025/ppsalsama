@@ -237,7 +237,7 @@ export const AIAssistantWidget: React.FC = () => {
     const welcomeMsg: Message = {
       id: 'welcome',
       sender: 'assistant',
-      text: `Assalamu'alaikum **${user?.nama_lengkap || 'Pengguna'}**! Saya adalah Asisten AI Pesantren terintegrasi. Anda sedang berada pada **Mode ${roleConfig.title}** (${roleConfig.scopeBadge}). Ada yang bisa saya bantu terkait presensi, jadwal, atau kegiatan pondok hari ini?`,
+      text: `Assalamu'alaikum ${user?.nama_lengkap || 'Pengguna'}! Saya adalah Asisten AI Pesantren terintegrasi PostgreSQL.\nAnda berada pada Mode ${roleConfig.title} (${roleConfig.scopeBadge}). Ada yang bisa saya bantu hari ini?`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
@@ -650,7 +650,11 @@ export const AIAssistantWidget: React.FC = () => {
               type="text"
               value={inputQuestion}
               onChange={(e) => setInputQuestion(e.target.value)}
-              placeholder="Tanyakan kehadiran, jadwal, CCTV..."
+              placeholder={
+                role === 'admin'
+                  ? 'Tanyakan rekap presensi, nama santri, jadwal, CCTV...'
+                  : 'Tanyakan informasi sesuai peran Anda...'
+              }
               disabled={loading}
               style={{
                 flex: 1,
