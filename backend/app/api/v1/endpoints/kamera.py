@@ -11,11 +11,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
+from pydantic import BaseModel, Field
 from loguru import logger
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import allow_admin, allow_admin_guru, allow_all
+
+
+class CvLabModeRequest(BaseModel):
+    mode: str = Field(..., description="Mode CV Lab: lab_active atau monitoring")
 from app.models.models import (
     KameraCCTV, StatusKamera,
     AuditLog, Notifikasi, NotifikasiTipe, User, Role, UserStatus,
@@ -61,6 +66,49 @@ async def probe_cv_lab_live_status(timeout_seconds: float = 1.5) -> dict:
         }
     except Exception:
         return {"reachable": False, "running": False, "state": "unreachable"}
+
+
+async def _call_cv_lab_post(path: str, json_body: Optional[dict] = None, timeout_seconds: float = 5.0) -> dict:
+    """Acquire local CV Lab session token and forward POST control command cleanly."""
+    base_url = (os.environ.get("CV_LAB_URL") or getattr(settings, "CV_LAB_URL", "http://127.0.0.1:8765")).rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+            sess_resp = await client.get(f"{base_url}/api/session")
+            if sess_resp.status_code != 200:
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Layanan CV Lab ({base_url}) tidak mengembalikan sesi kontrol yang valid.",
+                )
+            token = (sess_resp.json() or {}).get("token", "")
+            if not token:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Token sesi CV Lab tidak tersedia.",
+                )
+            post_kwargs: dict = {"headers": {"x-lab-token": token}}
+            if json_body is not None:
+                post_kwargs["json"] = json_body
+            resp = await client.post(f"{base_url}{path}", **post_kwargs)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning(f"CV Lab control call {path} failed: {exc}")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Layanan CV Lab (port 8765) tidak aktif atau tidak dapat dihubungi.",
+        ) from exc
+
+    if resp.status_code >= 400:
+        try:
+            detail = (resp.json() or {}).get("detail") or resp.text
+        except Exception:
+            detail = resp.text
+        raise HTTPException(status_code=resp.status_code, detail=detail or "Perintah kontrol CV Lab gagal.")
+
+    try:
+        return resp.json() if resp.content else {}
+    except Exception:
+        return {}
 
 
 def resolve_effective_kamera_status(kamera: KameraCCTV, cv_status: Optional[dict]) -> str:
@@ -229,6 +277,139 @@ async def _proxy_cv_lab_mjpeg_response(
             await client.aclose()
 
     return StreamingResponse(stream_chunks(), media_type=content_type)
+
+
+@router.get("/cv-lab/status", response_model=dict)
+async def get_cv_lab_control_status(
+    payload: dict = Depends(allow_admin),
+):
+    """Membaca status aktual kamera (`running`/`stopped`) dan mode (`lab_active`/`monitoring`) dari CV Lab."""
+    cv_status = await probe_cv_lab_live_status(timeout_seconds=2.5)
+    if not cv_status.get("reachable"):
+        raise HTTPException(
+            status_code=503,
+            detail="Layanan CV Lab (port 8765) tidak aktif atau tidak dapat dihubungi.",
+        )
+    return {
+        "success": True,
+        "state": cv_status.get("state") or "unknown",
+        "running": bool(cv_status.get("running")),
+        "mode": cv_status.get("mode") or "monitoring",
+        "backend": cv_status.get("backend"),
+        "preview_fps": cv_status.get("preview_fps"),
+        "ai_fps": cv_status.get("ai_fps"),
+        "error": cv_status.get("error"),
+    }
+
+
+@router.post("/cv-lab/start", response_model=dict)
+async def start_cv_lab_camera(
+    payload: dict = Depends(allow_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Menyalakan kamera CV Lab melalui proxy Backend (khusus Admin)."""
+    cur = await probe_cv_lab_live_status(timeout_seconds=2.0)
+    if not cur.get("reachable"):
+        raise HTTPException(
+            status_code=503,
+            detail="Layanan CV Lab (port 8765) tidak aktif atau tidak dapat dihubungi.",
+        )
+
+    if not cur.get("running") and cur.get("state") != "opening":
+        await _call_cv_lab_post(
+            "/api/camera/start",
+            json_body={"index": 0, "width": 1920, "height": 1080, "fps": 30},
+            timeout_seconds=8.0,
+        )
+
+    # Tunggu singkat transisi 'opening' -> 'running' agar UI langsung sinkron
+    latest = await probe_cv_lab_live_status(timeout_seconds=2.5)
+    for _ in range(10):
+        if latest.get("running") or latest.get("error"):
+            break
+        await asyncio.sleep(0.3)
+        latest = await probe_cv_lab_live_status(timeout_seconds=2.0)
+
+    # Sinkronkan status DB kamera CV Lab bila ada
+    cams = (await db.execute(select(KameraCCTV).where(KameraCCTV.is_active == True))).scalars().all()
+    for cam in cams:
+        if is_cv_lab_camera(cam.stream_url):
+            cam.status = StatusKamera.ACTIVE if latest.get("running") else StatusKamera.ERROR
+            cam.last_connected = datetime.now() if latest.get("running") else cam.last_connected
+            cam.last_error = latest.get("error")
+    await db.commit()
+
+    return {
+        "success": True,
+        "message": "Kamera CV Lab berhasil dinyalakan." if latest.get("running") else "Perintah menyalakan kamera telah dikirim ke CV Lab.",
+        "state": latest.get("state") or "opening",
+        "running": bool(latest.get("running")),
+        "mode": latest.get("mode") or "monitoring",
+        "error": latest.get("error"),
+    }
+
+
+@router.post("/cv-lab/stop", response_model=dict)
+async def stop_cv_lab_camera(
+    payload: dict = Depends(allow_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """Menghentikan kamera CV Lab melalui proxy Backend (khusus Admin)."""
+    cur = await probe_cv_lab_live_status(timeout_seconds=2.0)
+    if not cur.get("reachable"):
+        raise HTTPException(
+            status_code=503,
+            detail="Layanan CV Lab (port 8765) tidak aktif atau tidak dapat dihubungi.",
+        )
+
+    if cur.get("running") or cur.get("state") in ("opening", "reconnecting"):
+        await _call_cv_lab_post("/api/camera/stop", timeout_seconds=8.0)
+
+    latest = await probe_cv_lab_live_status(timeout_seconds=2.0)
+
+    cams = (await db.execute(select(KameraCCTV).where(KameraCCTV.is_active == True))).scalars().all()
+    for cam in cams:
+        if is_cv_lab_camera(cam.stream_url):
+            cam.status = StatusKamera.INACTIVE
+            cam.last_error = None
+    await db.commit()
+
+    return {
+        "success": True,
+        "message": "Kamera CV Lab berhasil dimatikan.",
+        "state": latest.get("state") or "stopped",
+        "running": bool(latest.get("running")),
+        "mode": latest.get("mode") or "monitoring",
+    }
+
+
+@router.post("/cv-lab/mode", response_model=dict)
+async def set_cv_lab_mode(
+    req: CvLabModeRequest,
+    payload: dict = Depends(allow_admin),
+):
+    """Mengubah mode operasi CV Lab (`lab_active` atau `monitoring`, khusus Admin)."""
+    target_mode = (req.mode or "").strip().lower()
+    if target_mode not in ("lab_active", "monitoring"):
+        raise HTTPException(
+            status_code=422,
+            detail="Mode tidak valid. Gunakan 'lab_active' atau 'monitoring'.",
+        )
+
+    res = await _call_cv_lab_post(
+        "/api/mode",
+        json_body={"mode": target_mode},
+        timeout_seconds=5.0,
+    )
+    latest = await probe_cv_lab_live_status(timeout_seconds=2.0)
+    active_mode = res.get("mode") or latest.get("mode") or target_mode
+    return {
+        "success": True,
+        "message": f"Mode CV Lab berhasil diubah ke {'Lab Aktif' if active_mode == 'lab_active' else 'Monitoring'}.",
+        "mode": active_mode,
+        "state": latest.get("state") or "unknown",
+        "running": bool(latest.get("running")),
+    }
 
 
 @router.get("/live-status", response_model=dict)

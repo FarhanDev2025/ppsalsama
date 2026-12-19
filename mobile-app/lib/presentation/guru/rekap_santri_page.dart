@@ -68,7 +68,7 @@ class _RekapSantriPageState extends State<RekapSantriPage> {
       backgroundColor: AppColors.bgApp,
       appBar: PesantrenAppBar(
         title: 'Presensi Kelas yang Diampu',
-        subtitle: 'Kehadiran Santri CCTV & Koreksi Manual',
+        subtitle: 'Kehadiran Santri Kamera AI & Koreksi Manual',
         showBackButton: showBack,
         onBack: widget.onBack ?? () {
           if (Navigator.canPop(context)) {
@@ -112,7 +112,7 @@ class _RekapSantriPageState extends State<RekapSantriPage> {
                   SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      'Presensi otomatis via CCTV ArcFace. Anda hanya dapat mengabsen & mengoreksi kelas yang Anda ampu.',
+                      'Presensi otomatis via Kamera ArcFace. Anda hanya dapat mengabsen & mengoreksi kelas yang Anda ampu.',
                       style: TextStyle(
                         fontSize: 11.5,
                         color: AppColors.emerald800,

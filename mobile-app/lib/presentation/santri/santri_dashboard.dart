@@ -179,25 +179,6 @@ class _SantriDashboardState extends State<SantriDashboard> {
                         'ID: ${user?.username ?? "-"} • Santri',
                         style: TextStyle(color: Colors.white.withAlpha(200), fontSize: 12),
                       ),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withAlpha(40),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.face_retouching_natural, color: AppColors.gold400, size: 14),
-                            SizedBox(width: 4),
-                            Text(
-                              'Face Biometrik AI: Terverifikasi',
-                              style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600),
-                            ),
-                          ],
-                        ),
-                      ),
                     ],
                   ),
                 ),
@@ -214,7 +195,7 @@ class _SantriDashboardState extends State<SantriDashboard> {
           ),
           const SizedBox(height: 10),
 
-          _buildKbmStatusCard('Sesi Pagi (07:30 - 10:45)', 'KBM Kelas Reguler', 'Belum Terdeteksi CCTV', false),
+          _buildKbmStatusCard('Sesi Pagi (07:30 - 10:45)', 'KBM Kelas Reguler', 'Belum Terdeteksi Kamera', false),
           _buildKbmStatusCard('Sesi Siang (11:00 - 15:00)', 'KBM Madrasah Diniyah', 'Menunggu Jadwal', false),
 
           const SizedBox(height: 20),
@@ -243,7 +224,7 @@ class _SantriDashboardState extends State<SantriDashboard> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Deteksi Terakhir Kamera CCTV',
+                        'Deteksi Terakhir Kamera AI',
                         style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.textMain),
                       ),
                       SizedBox(height: 2),

@@ -6,11 +6,12 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:mjpeg_stream/mjpeg_stream.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/network/dio_client.dart';
+import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
 
 class CctvMonitoringPage extends StatefulWidget {
@@ -41,6 +42,12 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
   int _skipFrames = 2;
   double _confThreshold = 0.50;
   int _streamKey = DateTime.now().millisecondsSinceEpoch;
+
+  // State Kontrol CV Lab (Start/Stop + Mode Lab Aktif / Monitoring via Proxy 8000)
+  bool _cvLabReachable = false;
+  bool _cvLabRunning = false;
+  String _cvLabMode = 'lab_active';
+  bool _cvActionBusy = false;
 
   // Real-time Detection Logs (YOLO + ArcFace Presensi)
   List<Map<String, dynamic>> _detectionLogs = [];
@@ -91,16 +98,37 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
     try {
       final res = await _dio.get('/kamera/?per_page=50');
       List<Map<String, dynamic>> items = [];
+      Map<String, dynamic>? cvLive;
       if (res.data != null) {
         if (res.data is Map && res.data['data'] is List) {
           items = List<Map<String, dynamic>>.from(res.data['data']);
+          if (res.data['cv_lab_live'] is Map) {
+            cvLive = Map<String, dynamic>.from(res.data['cv_lab_live']);
+          }
         } else if (res.data is List) {
           items = List<Map<String, dynamic>>.from(res.data);
         }
       }
 
+      if (cvLive == null) {
+        try {
+          final liveRes = await _dio.get('/kamera/live-status');
+          if (liveRes.data is Map && liveRes.data['cv_lab'] is Map) {
+            cvLive = Map<String, dynamic>.from(liveRes.data['cv_lab']);
+          }
+        } catch (_) {}
+      }
+
       if (mounted) {
         setState(() {
+          if (cvLive != null) {
+            _cvLabReachable = cvLive['reachable'] == true;
+            _cvLabRunning = cvLive['running'] == true;
+            final rawMode = (cvLive['mode'] ?? '').toString();
+            if (rawMode == 'lab_active' || rawMode == 'monitoring') {
+              _cvLabMode = rawMode;
+            }
+          }
           _kameras = items;
           if (_kameras.isNotEmpty) {
             if (widget.initialCameraId != null) {
@@ -119,11 +147,16 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
             // Fallback kamera virtual / default server
             _selectedKamera = {
               'id': 1,
-              'nama': widget.initialCameraName ?? 'Kamera CCTV Utama',
+              'nama': widget.initialCameraName ?? 'Kamera AI Utama',
               'lokasi': 'Pintu Masuk / Gerbang',
               'is_active': true,
               'status': 'active',
             };
+          }
+          if (_cvLabReachable && !_cvLabRunning) {
+            _isPlaying = false;
+          } else if (_cvLabRunning) {
+            _isPlaying = true;
           }
           _streamKey = DateTime.now().millisecondsSinceEpoch;
           _isLoadingCameras = false;
@@ -134,7 +167,7 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
         setState(() {
           _selectedKamera = {
             'id': widget.initialCameraId ?? 1,
-            'nama': widget.initialCameraName ?? 'Kamera CCTV Utama (Default)',
+            'nama': widget.initialCameraName ?? 'Kamera AI Utama (Default)',
             'lokasi': 'Server Live Proxy',
             'is_active': true,
             'status': 'active',
@@ -142,6 +175,74 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
           _isLoadingCameras = false;
         });
       }
+    }
+  }
+
+  Future<void> _toggleCvLabCameraPower() async {
+    if (_cvActionBusy) return;
+    setState(() => _cvActionBusy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      if (_cvLabRunning) {
+        final res = await _dio.post('/kamera/cv-lab/stop');
+        final msg = (res.data is Map ? res.data['message'] : null)?.toString() ?? 'Kamera berhasil dimatikan.';
+        if (!mounted) return;
+        setState(() {
+          _cvLabReachable = true;
+          _cvLabRunning = false;
+          _isPlaying = false;
+        });
+        messenger.showSnackBar(SnackBar(content: Text(msg), backgroundColor: AppColors.gold700, behavior: SnackBarBehavior.floating));
+      } else {
+        final res = await _dio.post('/kamera/cv-lab/start');
+        final msg = (res.data is Map ? res.data['message'] : null)?.toString() ?? 'Kamera berhasil dinyalakan.';
+        if (!mounted) return;
+        setState(() {
+          _cvLabReachable = true;
+          _cvLabRunning = res.data is Map ? (res.data['running'] == true || res.data['state'] == 'opening') : true;
+          if (res.data is Map && (res.data['mode'] == 'lab_active' || res.data['mode'] == 'monitoring')) {
+            _cvLabMode = res.data['mode'];
+          }
+          _isPlaying = true;
+          _streamKey = DateTime.now().millisecondsSinceEpoch;
+        });
+        messenger.showSnackBar(SnackBar(content: Text(msg), backgroundColor: AppColors.emerald700, behavior: SnackBarBehavior.floating));
+      }
+      await _loadCameras();
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Gagal mengendalikan kamera: $e'), backgroundColor: AppColors.error, behavior: SnackBarBehavior.floating),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _cvActionBusy = false);
+    }
+  }
+
+  Future<void> _switchCvLabMode(String nextMode) async {
+    if (_cvActionBusy || _cvLabMode == nextMode) return;
+    setState(() => _cvActionBusy = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final res = await _dio.post('/kamera/cv-lab/mode', data: {'mode': nextMode});
+      final resolvedMode = (res.data is Map ? res.data['mode'] : null)?.toString() ?? nextMode;
+      final msg = (res.data is Map ? res.data['message'] : null)?.toString() ??
+          'Mode kamera diubah ke ${resolvedMode == 'lab_active' ? 'Lab Aktif' : 'Monitoring'}.';
+      if (!mounted) return;
+      setState(() {
+        _cvLabReachable = true;
+        _cvLabMode = resolvedMode;
+      });
+      messenger.showSnackBar(SnackBar(content: Text(msg), backgroundColor: AppColors.emerald700, behavior: SnackBarBehavior.floating));
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Gagal mengubah mode kamera: $e'), backgroundColor: AppColors.error, behavior: SnackBarBehavior.floating),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _cvActionBusy = false);
     }
   }
 
@@ -201,7 +302,7 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
     });
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('Menyambungkan ulang live stream CCTV...'),
+        content: Text('Menyambungkan ulang live stream Kamera...'),
         duration: Duration(seconds: 1),
         behavior: SnackBarBehavior.floating,
       ),
@@ -229,6 +330,9 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
 
   @override
   Widget build(BuildContext context) {
+    final activeRole = AppConstants.normalizeRole(context.watch<AuthProvider>().currentUser?.role);
+    final isAdmin = activeRole == AppConstants.roleAdmin;
+
     if (_isFullscreen) {
       return Scaffold(
         backgroundColor: Colors.black,
@@ -269,7 +373,7 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'Live Monitoring CCTV AI',
+              'Live Monitoring Kamera AI',
               style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
             ),
             Row(
@@ -311,7 +415,7 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
                 children: [
                   CircularProgressIndicator(color: AppColors.emerald700),
                   SizedBox(height: 12),
-                  Text('Memuat daftar kamera CCTV...', style: TextStyle(color: AppColors.textSec, fontSize: 12)),
+                  Text('Memuat daftar kamera...', style: TextStyle(color: AppColors.textSec, fontSize: 12)),
                 ],
               ),
             )
@@ -333,7 +437,12 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
                     const SizedBox(height: 12),
 
                     // ── 2. Player Live MJPEG Stream ──
-                    _buildVideoContainer(),
+                    _buildVideoContainer(isAdmin: isAdmin),
+
+                    if (isAdmin) ...[
+                      const SizedBox(height: 14),
+                      _buildAdminCvLabControlPanel(),
+                    ],
 
                     const SizedBox(height: 14),
 
@@ -432,8 +541,8 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
   }
 
   // ── 2. Container Layar Video Player ──
-  Widget _buildVideoContainer() {
-    final camName = _selectedKamera?['nama'] ?? 'CCTV Pesantren';
+  Widget _buildVideoContainer({bool isAdmin = false}) {
+    final camName = _selectedKamera?['nama'] ?? 'Kamera Pesantren';
     final camLocation = _selectedKamera?['lokasi'] ?? 'Area Utama';
 
     return Container(
@@ -493,7 +602,7 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
             child: Stack(
               fit: StackFit.expand,
               children: [
-                _buildVideoView(isFull: false),
+                _buildVideoView(isFull: false, isAdmin: isAdmin),
                 // HUD Overlay Info (Bawah Video)
                 Positioned(
                   bottom: 8,
@@ -580,7 +689,48 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
   }
 
   // ── Video Stream Renderer Menggunakan MJPEG Stream Screen ──
-  Widget _buildVideoView({required bool isFull}) {
+  Widget _buildVideoView({required bool isFull, bool isAdmin = false}) {
+    if (_cvLabReachable && !_cvLabRunning) {
+      return Container(
+        color: const Color(0xFF0F172A),
+        padding: const EdgeInsets.all(20),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.videocam_off_rounded, color: Color(0xFFFBBF24), size: 52),
+              const SizedBox(height: 10),
+              const Text(
+                'Kamera Nonaktif',
+                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Kamera CV Lab saat ini dimatikan melalui kontrol sistem.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white70, fontSize: 11.5),
+              ),
+              if (isAdmin) ...[
+                const SizedBox(height: 12),
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.emerald700,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: _cvActionBusy ? null : _toggleCvLabCameraPower,
+                  icon: _cvActionBusy
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.power_settings_new, size: 18),
+                  label: Text(_cvActionBusy ? 'Memproses...' : 'Nyalakan Kamera', style: const TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
     if (!_isPlaying) {
       return Container(
         color: const Color(0xFF0F172A),
@@ -648,6 +798,97 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
               fontWeight: FontWeight.w900,
               fontSize: 10,
               letterSpacing: 0.8,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Panel Kontrol Kamera & Mode CV Lab (Khusus Admin) ──
+  Widget _buildAdminCvLabControlPanel() {
+    final isLabActive = _cvLabMode == 'lab_active';
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.power_settings_new, size: 18, color: AppColors.emerald800),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Kontrol Kamera & Mode Engine',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: AppColors.textMain),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: isLabActive ? AppColors.emerald50 : const Color(0xFFFEF3C7),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: isLabActive ? AppColors.emerald300 : const Color(0xFFFDE68A)),
+                ),
+                child: Text(
+                  isLabActive ? 'LAB AKTIF' : 'MONITORING',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: isLabActive ? AppColors.emerald800 : const Color(0xFFB45309),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              onPressed: _cvActionBusy ? null : _toggleCvLabCameraPower,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: _cvLabRunning ? AppColors.error : AppColors.emerald700,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              icon: _cvActionBusy
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : Icon(_cvLabRunning ? Icons.stop_circle_outlined : Icons.play_circle_outline, size: 18),
+              label: Text(
+                _cvActionBusy
+                    ? 'Memproses Perintah...'
+                    : (_cvLabRunning ? 'Matikan Kamera' : 'Nyalakan Kamera'),
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Mode Pemrosesan CV Lab:',
+            style: TextStyle(fontSize: 11.5, color: AppColors.textSec, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'lab_active', label: Text('Lab Aktif', style: TextStyle(fontSize: 12))),
+                ButtonSegment(value: 'monitoring', label: Text('Monitoring', style: TextStyle(fontSize: 12))),
+              ],
+              selected: {_cvLabMode},
+              onSelectionChanged: (_cvActionBusy || !_cvLabReachable)
+                  ? null
+                  : (val) => _switchCvLabMode(val.first),
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
             ),
           ),
         ],
@@ -848,7 +1089,7 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
                 ),
                 SizedBox(height: 3),
                 Text(
-                  'Deteksi wajah santri otomatis akan muncul di sini secara real-time saat santri melewati kamera CCTV.',
+                  'Deteksi wajah santri otomatis akan muncul di sini secara real-time saat santri melewati kamera.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
                 ),
@@ -1206,7 +1447,7 @@ class _NativeMjpegStreamPlayerState extends State<_NativeMjpegStreamPlayer> {
               CircularProgressIndicator(color: Color(0xFF38BDF8), strokeWidth: 2.5),
               SizedBox(height: 12),
               Text(
-                'Menghubungkan ke Stream Proxy CCTV AI...',
+                'Menghubungkan ke Stream Proxy Kamera AI...',
                 style: TextStyle(color: Colors.white70, fontSize: 11.5, fontWeight: FontWeight.w500),
               ),
             ],

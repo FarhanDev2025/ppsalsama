@@ -65,7 +65,7 @@ class _AIAssistantPageState extends State<AIAssistantPage> {
         _suggestions = [
           'Bagaimana rekap kehadiran santri hari ini?',
           'Berapa jumlah total santri dan guru aktif?',
-          'Bagaimana status kamera CCTV AI saat ini?',
+          'Bagaimana status kamera AI saat ini?',
           'Siapa saja santri yang belum hadir hari ini?',
         ];
         break;
@@ -434,7 +434,7 @@ class _AIAssistantPageState extends State<AIAssistantPage> {
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _sendMessage(),
                         decoration: const InputDecoration(
-                          hintText: 'Tanyakan presensi, jadwal, CCTV...',
+                          hintText: 'Tanyakan presensi, jadwal, kamera...',
                           hintStyle: TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
                           border: InputBorder.none,
                           contentPadding: EdgeInsets.symmetric(horizontal: 18, vertical: 12),

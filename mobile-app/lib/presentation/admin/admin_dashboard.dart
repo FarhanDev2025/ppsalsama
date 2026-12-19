@@ -7,8 +7,9 @@ import '../../core/providers/auth_provider.dart';
 import '../../core/providers/presensi_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../widgets/admin/admin_broadcast_modal.dart';
-import '../widgets/admin/admin_notification_sheet.dart';
 import '../notifikasi/notifikasi_page.dart';
+import '../home/widgets/recent_attendance_activity_card.dart';
+import '../home/widgets/rekap_absensi_global_card.dart';
 import '../widgets/cards/kpi_card.dart';
 import '../widgets/common/pesantren_app_bar.dart';
 
@@ -26,6 +27,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final provider = context.read<PresensiProvider>();
       provider.fetchAdminSummary();
+      provider.fetchRecentActivities();
       provider.fetchPendingUsers();
       provider.fetchCameras();
       provider.fetchAuditLogs();
@@ -36,6 +38,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
     final provider = context.read<PresensiProvider>();
     await Future.wait([
       provider.fetchAdminSummary(),
+      provider.fetchRecentActivities(),
       provider.fetchPendingUsers(),
       provider.fetchCameras(),
       provider.fetchAuditLogs(),
@@ -240,12 +243,12 @@ class _AdminDashboardState extends State<AdminDashboard> {
                         const SizedBox(width: 10),
                         Expanded(
                           child: _buildQuickActionCard(
-                            title: 'Kamera AI CCTV',
-                            subtitle: 'Probe & Status RTSP',
-                            icon: Icons.videocam_outlined,
-                            badgeText: '${cameras.where((c) => c.isOnline).length} Aktif',
-                            color: const Color(0xFF7C3AED),
-                            onTap: () => Navigator.of(context).pushNamed('/admin/kamera'),
+                            title: 'Broadcast Pesan',
+                            subtitle: 'Kirim Notifikasi',
+                            icon: Icons.campaign_outlined,
+                            badgeText: 'Kirim Cepat',
+                            color: AppColors.gold600,
+                            onTap: () => AdminBroadcastModal.show(context),
                           ),
                         ),
                       ],
@@ -255,12 +258,12 @@ class _AdminDashboardState extends State<AdminDashboard> {
                       children: [
                         Expanded(
                           child: _buildQuickActionCard(
-                            title: 'Broadcast Pesan',
-                            subtitle: 'Kirim Notifikasi',
-                            icon: Icons.campaign_outlined,
-                            badgeText: 'Kirim Cepat',
-                            color: AppColors.gold600,
-                            onTap: () => AdminBroadcastModal.show(context),
+                            title: 'Kamera AI',
+                            subtitle: 'Probe & Status RTSP',
+                            icon: Icons.videocam_outlined,
+                            badgeText: '${cameras.where((c) => c.isOnline).length} Aktif',
+                            color: const Color(0xFF7C3AED),
+                            onTap: () => Navigator.of(context).pushNamed('/admin/kamera'),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -320,24 +323,66 @@ class _AdminDashboardState extends State<AdminDashboard> {
                       children: [
                         Expanded(
                           child: KpiCard(
-                            title: 'Santri Izin / Sakit',
-                            value: '${summary?['santri_izin_sakit'] ?? 0}',
-                            subtitle: 'Dengan Surat Keterangan',
-                            icon: Icons.healing,
-                            color: const Color(0xFF2563EB),
+                            title: 'Santri Izin',
+                            value: '${summary?['santri_izin'] ?? summary?['rekap_izin'] ?? 0}',
+                            subtitle: 'Dengan Izin Resmi',
+                            icon: Icons.note_alt_outlined,
+                            color: const Color(0xFFD97706),
                           ),
                         ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: KpiCard(
-                            title: 'Santri Alpa',
-                            value: '${summary?['santri_alpa'] ?? 0}',
+                            title: 'Santri Sakit',
+                            value: '${summary?['santri_sakit'] ?? summary?['rekap_sakit'] ?? 0}',
+                            subtitle: 'Keterangan Sakit / UKS',
+                            icon: Icons.healing,
+                            color: const Color(0xFF2563EB),
+                          ),
+                        ),
+                      ],
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    Row(
+                      children: [
+                        Expanded(
+                          child: KpiCard(
+                            title: 'Santri Alfa',
+                            value: '${summary?['santri_alpa'] ?? summary?['rekap_alfa'] ?? 0}',
                             subtitle: 'Perlu Konfirmasi Wali',
                             icon: Icons.warning_amber_rounded,
                             color: AppColors.error,
                           ),
                         ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: KpiCard(
+                            title: 'Izin Pending',
+                            value: '${summary?['izin_pending'] ?? 0}',
+                            subtitle: 'Menunggu Persetujuan',
+                            icon: Icons.pending_actions,
+                            color: AppColors.emerald700,
+                          ),
+                        ),
                       ],
+                    ),
+
+                    const SizedBox(height: 18),
+
+                    RekapAbsensiGlobalCard(
+                      title: 'Rekap Absensi Global',
+                      showPendingIzinBadge: true,
+                      outerPadding: EdgeInsets.zero,
+                      onAfterDrillDown: _refreshAll,
+                    ),
+
+                    const SizedBox(height: 16),
+
+                    RecentAttendanceActivityCard(
+                      outerPadding: EdgeInsets.zero,
+                      onAfterMonitoringReturn: _refreshAll,
                     ),
 
                     const SizedBox(height: 24),

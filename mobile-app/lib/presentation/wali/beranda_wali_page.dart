@@ -267,7 +267,7 @@ class _BerandaWaliPageState extends State<BerandaWaliPage> {
                             children: [
                               Icon(Icons.fiber_manual_record, color: AppColors.emerald600, size: 10),
                               SizedBox(width: 4),
-                              Text('LIVE CCTV', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: AppColors.emerald700)),
+                              Text('LIVE KAMERA', style: TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: AppColors.emerald700)),
                             ],
                           ),
                         ),

@@ -12,8 +12,11 @@ import {
   CheckCircle2,
   Copy,
   AlertTriangle,
+  Power,
+  Loader2,
 } from 'lucide-react';
 import { api, getApiBaseUrl } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import type { KameraCCTV, ApiResponse, PresensiRecord } from '../types';
 
 const formatWaktuDeteksi = (rawWaktu?: string | null, rawTanggal?: string | null): string => {
@@ -62,6 +65,9 @@ const isProxyRequiredCamera = (streamUrl?: string): boolean => {
 };
 
 export const CCTVLivePage: React.FC = () => {
+  const { user } = useAuth();
+  const isAdmin = String(user?.role || (user as any)?.role_nama || '').toLowerCase() === 'admin';
+
   // 1. Data state (Strictly initialized to empty arrays, NO dummy data)
   const [kameras, setKameras] = useState<KameraCCTV[]>([]);
   const [selectedKamera, setSelectedKamera] = useState<KameraCCTV | null>(null);
@@ -78,6 +84,11 @@ export const CCTVLivePage: React.FC = () => {
   const [streamError, setStreamError] = useState<boolean>(false);
   const [useProxy, setUseProxy] = useState<boolean>(true);
   const [streamKey, setStreamKey] = useState<number>(Date.now());
+  const [cvLabReachable, setCvLabReachable] = useState<boolean>(false);
+  const [cvLabRunning, setCvLabRunning] = useState<boolean>(false);
+  const [cvLabState, setCvLabState] = useState<string>('unknown');
+  const [cvLabMode, setCvLabMode] = useState<'lab_active' | 'monitoring'>('lab_active');
+  const [cvActionBusy, setCvActionBusy] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
 
   const showToast = useCallback((type: 'success' | 'info' | 'error', message: string) => {
@@ -125,6 +136,30 @@ export const CCTVLivePage: React.FC = () => {
         camList = camRes.data;
       }
 
+      const cvLive = camRes?.cv_lab_live;
+      if (cvLive && typeof cvLive === 'object') {
+        setCvLabReachable(Boolean(cvLive.reachable));
+        setCvLabRunning(Boolean(cvLive.running));
+        setCvLabState(String(cvLive.state || 'unknown'));
+        if (cvLive.mode === 'monitoring' || cvLive.mode === 'lab_active') {
+          setCvLabMode(cvLive.mode);
+        }
+      } else if (isAdmin) {
+        try {
+          const st = await api.get<any>('/kamera/cv-lab/status');
+          setCvLabReachable(true);
+          setCvLabRunning(Boolean(st?.running));
+          setCvLabState(String(st?.state || 'unknown'));
+          if (st?.mode === 'monitoring' || st?.mode === 'lab_active') {
+            setCvLabMode(st.mode);
+          }
+        } catch {
+          setCvLabReachable(false);
+          setCvLabRunning(false);
+          setCvLabState('unreachable');
+        }
+      }
+
       if (camList.length > 0) {
         setKameras(camList);
         const activeCam =
@@ -134,7 +169,11 @@ export const CCTVLivePage: React.FC = () => {
         setSelectedKamera(activeCam);
         setStreamUrl(activeCam.stream_url || '');
         setUseProxy(true);
-        setIsPlaying(Boolean(activeCam.is_active));
+        const isCamLive =
+          isProxyRequiredCamera(activeCam.stream_url) && cvLive
+            ? Boolean(cvLive.running)
+            : Boolean(activeCam.is_active && activeCam.status !== 'inactive' && activeCam.status !== 'error');
+        setIsPlaying(isCamLive);
         setStreamError(false);
         setStreamKey(Date.now());
       } else {
@@ -234,6 +273,59 @@ export const CCTVLivePage: React.FC = () => {
     }
   };
 
+  const handleToggleCameraPower = async () => {
+    if (!isAdmin || cvActionBusy) return;
+    setCvActionBusy(true);
+    try {
+      if (cvLabRunning) {
+        const res = await api.post<any>('/kamera/cv-lab/stop', {});
+        setCvLabReachable(true);
+        setCvLabRunning(false);
+        setCvLabState(String(res?.state || 'stopped'));
+        setIsPlaying(false);
+        setStreamError(false);
+        showToast('info', res?.message || 'Kamera CV Lab dimatikan (0 / 1 Online).');
+      } else {
+        const res = await api.post<any>('/kamera/cv-lab/start', {});
+        setCvLabReachable(true);
+        setCvLabRunning(Boolean(res?.running ?? true));
+        setCvLabState(String(res?.state || 'running'));
+        if (res?.mode === 'monitoring' || res?.mode === 'lab_active') {
+          setCvLabMode(res.mode);
+        }
+        setUseProxy(true);
+        setStreamError(false);
+        setStreamKey(Date.now());
+        setIsPlaying(true);
+        showToast('success', res?.message || 'Kamera CV Lab dinyalakan (1 / 1 Online).');
+      }
+      await fetchCCTVData(false);
+    } catch (err: any) {
+      showToast('error', err?.message || 'Gagal mengendalikan kamera CV Lab (pastikan service 8765 aktif).');
+    } finally {
+      setCvActionBusy(false);
+    }
+  };
+
+  const handleSwitchMode = async (nextMode: 'lab_active' | 'monitoring') => {
+    if (!isAdmin || cvActionBusy || cvLabMode === nextMode) return;
+    setCvActionBusy(true);
+    try {
+      const res = await api.post<any>('/kamera/cv-lab/mode', { mode: nextMode });
+      const resolvedMode = res?.mode === 'monitoring' ? 'monitoring' : 'lab_active';
+      setCvLabReachable(true);
+      setCvLabMode(resolvedMode);
+      showToast(
+        'success',
+        res?.message || `Mode kamera diubah ke ${resolvedMode === 'lab_active' ? 'Lab Aktif' : 'Monitoring'}.`
+      );
+    } catch (err: any) {
+      showToast('error', err?.message || 'Gagal mengubah mode kamera CV Lab.');
+    } finally {
+      setCvActionBusy(false);
+    }
+  };
+
   const forceProxy = selectedKamera ? isProxyRequiredCamera(selectedKamera.stream_url) : true;
 
   const getActiveStreamUrl = () => {
@@ -325,6 +417,51 @@ export const CCTVLivePage: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          {/* Admin Hardware Camera Controls (CV Lab via Proxy Backend 8000) */}
+          {isAdmin && (
+            <>
+              <span
+                className={`badge ${cvLabMode === 'lab_active' ? 'badge-emerald' : 'badge-gold'}`}
+                style={{ fontSize: '0.74rem', padding: '6px 10px' }}
+                title={`Status CV Lab: ${cvLabState} | Mode: ${cvLabMode}`}
+              >
+                {cvLabMode === 'lab_active' ? 'LAB AKTIF' : 'MONITORING'}
+              </span>
+
+              <button
+                type="button"
+                onClick={handleToggleCameraPower}
+                disabled={cvActionBusy}
+                className={`btn btn-sm ${cvLabRunning ? 'btn-danger' : 'btn-primary'}`}
+                style={{ padding: '8px 14px', fontSize: '0.80rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                title={cvLabRunning ? 'Matikan kamera CV Lab (port 8765)' : 'Nyalakan kamera CV Lab (port 8765)'}
+              >
+                {cvActionBusy ? <Loader2 size={15} className="animate-spin" /> : <Power size={15} />}
+                <span>{cvLabRunning ? 'Matikan Kamera' : 'Nyalakan Kamera'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleSwitchMode(cvLabMode === 'lab_active' ? 'monitoring' : 'lab_active')}
+                disabled={cvActionBusy || !cvLabReachable}
+                className="btn btn-sm btn-secondary"
+                style={{
+                  padding: '8px 12px',
+                  fontSize: '0.78rem',
+                  opacity: !cvLabReachable ? 0.6 : 1,
+                  cursor: !cvLabReachable ? 'not-allowed' : 'pointer',
+                }}
+                title={
+                  cvLabMode === 'lab_active'
+                    ? 'Pindah ke Mode Monitoring (preview saja tanpa AI)'
+                    : 'Pindah ke Mode Lab Aktif (deteksi YOLOv8 + Deep SORT + ArcFace)'
+                }
+              >
+                {cvLabMode === 'lab_active' ? 'Pindah ke Mode Monitoring' : 'Pindah ke Mode Lab Aktif'}
+              </button>
+            </>
+          )}
+
           {/* Camera Selector Dropdown */}
           {kameras.length > 0 && (
             <select
@@ -655,7 +792,9 @@ export const CCTVLivePage: React.FC = () => {
                     marginBottom: '6px',
                   }}
                 >
-                  Menunggu koneksi kamera CCTV...
+                  {cvLabReachable && !cvLabRunning
+                    ? 'Kamera Nonaktif'
+                    : 'Menunggu koneksi kamera CCTV...'}
                 </div>
                 <p
                   style={{
@@ -668,13 +807,27 @@ export const CCTVLivePage: React.FC = () => {
                 >
                   {!isBackendConnected
                     ? 'Server backend tidak dapat dijangkau. Pastikan FastAPI aktif dan port terhubung.'
-                    : kameras.length === 0
-                      ? 'Belum ada kamera CCTV yang terdaftar pada sistem. Tambahkan konfigurasi IP kamera di menu Pengaturan Kamera.'
-                      : 'Stream kamera saat ini dijeda atau offline. Klik "Mulai Stream" atau muat ulang koneksi.'}
+                    : cvLabReachable && !cvLabRunning
+                      ? 'Kamera CV Lab saat ini dimatikan (0 / 1 Online). Klik "Nyalakan Kamera" untuk memulai preview & AI.'
+                      : kameras.length === 0
+                        ? 'Belum ada kamera CCTV yang terdaftar pada sistem. Tambahkan konfigurasi IP kamera di menu Pengaturan Kamera.'
+                        : 'Stream kamera saat ini dijeda atau offline. Klik "Mulai Stream" atau "Nyalakan Kamera".'}
                 </p>
               </div>
 
               <div style={{ display: 'flex', gap: '10px', marginTop: '8px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                {isAdmin && !cvLabRunning && (
+                  <button
+                    type="button"
+                    onClick={handleToggleCameraPower}
+                    disabled={cvActionBusy}
+                    className="btn btn-primary btn-sm"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    {cvActionBusy ? <Loader2 size={14} className="animate-spin" /> : <Power size={14} />}
+                    <span>Nyalakan Kamera</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => fetchCCTVData(true)}

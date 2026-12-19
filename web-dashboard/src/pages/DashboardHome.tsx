@@ -16,8 +16,11 @@ import {
   FileText,
   RotateCcw,
   RefreshCw,
+  Power,
+  Loader2,
 } from 'lucide-react';
 import { api, getApiBaseUrl } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { DrillDownStatsModal } from '../components/dashboard/DrillDownStatsModal';
 import type { DrillDownType } from '../components/dashboard/DrillDownStatsModal';
 import { AttendanceDetailsModal } from '../components/dashboard/AttendanceDetailsModal';
@@ -112,6 +115,8 @@ const getRecentStatusStyle = (rawStatus?: unknown) => {
 };
 
 export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({ onNavigate }) => {
+  const { user } = useAuth();
+  const isAdmin = String(user?.role || (user as any)?.role_nama || '').toLowerCase() === 'admin';
   const [activeDrillDown, setActiveDrillDown] = useState<DrillDownType | null>(null);
   const [activeAttendanceCategory, setActiveAttendanceCategory] = useState<AttendanceCategory | null>(null);
   const [period, setPeriod] = useState<AttendancePeriod>('monthly');
@@ -309,6 +314,11 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
   } | null>(null);
   const [previewStreamError, setPreviewStreamError] = useState<boolean>(false);
   const [previewStreamKey, setPreviewStreamKey] = useState<number>(() => Date.now());
+  const [cvLabReachable, setCvLabReachable] = useState<boolean>(false);
+  const [cvLabRunning, setCvLabRunning] = useState<boolean>(false);
+  const [cvLabMode, setCvLabMode] = useState<'lab_active' | 'monitoring'>('lab_active');
+  const [cvControlBusy, setCvControlBusy] = useState<boolean>(false);
+  const [cvControlNotice, setCvControlNotice] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const fetchCameraLiveStatus = async (isActiveCheck: () => boolean) => {
     try {
@@ -318,6 +328,13 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
       const cams = Array.isArray(liveRes.cameras) ? liveRes.cameras : [];
       const activeCam = cams.find((c: any) => c.online) || cams[0] || null;
       setPreviewKamera(activeCam);
+      if (liveRes.cv_lab && typeof liveRes.cv_lab === 'object') {
+        setCvLabReachable(Boolean(liveRes.cv_lab.reachable));
+        setCvLabRunning(Boolean(liveRes.cv_lab.running));
+        if (liveRes.cv_lab.mode === 'monitoring' || liveRes.cv_lab.mode === 'lab_active') {
+          setCvLabMode(liveRes.cv_lab.mode);
+        }
+      }
       if (activeCam?.online) {
         setPreviewStreamError(false);
       }
@@ -328,6 +345,57 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
       }));
     } catch {
       // Fallback aman ke nilai dari /dashboard/stats
+    }
+  };
+
+  const handleDashboardToggleCamera = async () => {
+    if (!isAdmin || cvControlBusy) return;
+    setCvControlBusy(true);
+    setCvControlNotice(null);
+    try {
+      if (cvLabRunning || stats.kamera_aktif > 0) {
+        const res = await api.post<any>('/kamera/cv-lab/stop', {});
+        setCvLabReachable(true);
+        setCvLabRunning(false);
+        setPreviewStreamError(false);
+        setStats((prev) => ({ ...prev, kamera_aktif: 0 }));
+        setCvControlNotice({ type: 'success', message: res?.message || 'Kamera dimatikan.' });
+      } else {
+        const res = await api.post<any>('/kamera/cv-lab/start', {});
+        setCvLabReachable(true);
+        setCvLabRunning(Boolean(res?.running ?? true));
+        if (res?.mode === 'monitoring' || res?.mode === 'lab_active') {
+          setCvLabMode(res.mode);
+        }
+        setPreviewStreamError(false);
+        setPreviewStreamKey(Date.now());
+        setStats((prev) => ({ ...prev, kamera_aktif: 1 }));
+        setCvControlNotice({ type: 'success', message: res?.message || 'Kamera dinyalakan.' });
+      }
+      await fetchCameraLiveStatus(() => true);
+    } catch (err: any) {
+      setCvControlNotice({ type: 'error', message: err?.message || 'Gagal mengontrol kamera CV Lab.' });
+    } finally {
+      setCvControlBusy(false);
+    }
+  };
+
+  const handleDashboardSwitchMode = async (nextMode: 'lab_active' | 'monitoring') => {
+    if (!isAdmin || cvControlBusy || cvLabMode === nextMode) return;
+    setCvControlBusy(true);
+    setCvControlNotice(null);
+    try {
+      const res = await api.post<any>('/kamera/cv-lab/mode', { mode: nextMode });
+      const resolvedMode = res?.mode === 'monitoring' ? 'monitoring' : 'lab_active';
+      setCvLabMode(resolvedMode);
+      setCvControlNotice({
+        type: 'success',
+        message: res?.message || `Mode diubah ke ${resolvedMode === 'lab_active' ? 'Lab Aktif' : 'Monitoring'}.`,
+      });
+    } catch (err: any) {
+      setCvControlNotice({ type: 'error', message: err?.message || 'Gagal mengubah mode kamera.' });
+    } finally {
+      setCvControlBusy(false);
     }
   };
 
@@ -1762,7 +1830,60 @@ export const DashboardHome: React.FC<{ onNavigate: (tab: string) => void }> = ({
               <span style={{ color: 'var(--text-secondary)' }}>Model Biometrik:</span>
               <span style={{ fontWeight: 700, color: 'var(--emerald-700)' }}>YOLOv8n + Deep SORT + ArcFace</span>
             </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ color: 'var(--text-secondary)' }}>Mode CV Lab:</span>
+              <span className={`badge ${cvLabMode === 'lab_active' ? 'badge-emerald' : 'badge-gold'}`} style={{ fontSize: '0.72rem' }}>
+                {cvLabMode === 'lab_active' ? 'LAB AKTIF' : 'MONITORING'}
+              </span>
+            </div>
           </div>
+
+          {/* Admin Quick Controls: Start/Stop & Mode */}
+          {isAdmin && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '6px', borderTop: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={handleDashboardToggleCamera}
+                  disabled={cvControlBusy}
+                  className={`btn btn-sm ${cvLabRunning || stats.kamera_aktif > 0 ? 'btn-danger' : 'btn-primary'}`}
+                  style={{ flex: 1, minWidth: '140px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                >
+                  {cvControlBusy ? <Loader2 size={14} className="animate-spin" /> : <Power size={14} />}
+                  <span>{cvLabRunning || stats.kamera_aktif > 0 ? 'Matikan Kamera' : 'Nyalakan Kamera'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDashboardSwitchMode(cvLabMode === 'lab_active' ? 'monitoring' : 'lab_active')}
+                  disabled={cvControlBusy || !cvLabReachable}
+                  className="btn btn-sm btn-secondary"
+                  style={{
+                    flex: 1,
+                    minWidth: '150px',
+                    opacity: !cvLabReachable ? 0.6 : 1,
+                    cursor: !cvLabReachable ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {cvLabMode === 'lab_active' ? 'Mode Monitoring' : 'Mode Lab Aktif'}
+                </button>
+              </div>
+              {cvControlNotice && (
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    fontSize: '0.76rem',
+                    fontWeight: 600,
+                    backgroundColor: cvControlNotice.type === 'success' ? '#f0fdf4' : '#fef2f2',
+                    color: cvControlNotice.type === 'success' ? '#166534' : '#991b1b',
+                    border: cvControlNotice.type === 'success' ? '1px solid #bbf7d0' : '1px solid #fecaca',
+                  }}
+                >
+                  {cvControlNotice.message}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 

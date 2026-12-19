@@ -112,7 +112,7 @@ class QuickAbsenModal {
                 context,
                 icon: Icons.qr_code_scanner,
                 title: 'Pindai Kamera AI Gerbang',
-                subtitle: 'Aktifkan pemindaian biometrik CCTV otomatis',
+                subtitle: 'Aktifkan pemindaian biometrik Kamera otomatis',
                 color: AppColors.emerald700,
                 onTap: () {
                   Navigator.of(ctx).pop();

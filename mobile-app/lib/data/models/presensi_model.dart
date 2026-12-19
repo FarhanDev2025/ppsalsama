@@ -170,24 +170,40 @@ class PresensiSantriModel {
   });
 
   factory PresensiSantriModel.fromJson(Map<String, dynamic> json) {
+    String waktuVal = '';
+    if (json['waktu_masuk'] != null) {
+      waktuVal = json['waktu_masuk'].toString();
+    } else if (json['waktu'] != null) {
+      waktuVal = json['waktu'].toString();
+    } else if (json['jam_masuk'] != null) {
+      waktuVal = json['jam_masuk'].toString();
+    }
+
+    final double? conf = (json['similarity_score'] as num?)?.toDouble() ??
+        (json['confidence_score'] as num?)?.toDouble() ??
+        (json['confidence'] as num?)?.toDouble();
+
     return PresensiSantriModel(
       id: json['id']?.toString() ?? '',
       santriId: json['santri_id']?.toString() ?? '',
-      namaSantri: json['santri'] is Map
-          ? json['santri']['nama_lengkap']?.toString() ?? 'Santri'
-          : json['nama_santri']?.toString() ?? 'Santri',
-      nisn: json['santri'] is Map
-          ? json['santri']['nisn']?.toString()
-          : json['nisn']?.toString(),
-      kelas: json['santri'] is Map && json['santri']['kelas'] is Map
-          ? json['santri']['kelas']['nama_kelas']?.toString()
-          : json['kelas']?.toString(),
+      namaSantri: json['santri_nama']?.toString() ??
+          (json['santri'] is Map
+              ? json['santri']['nama_lengkap']?.toString() ?? 'Santri'
+              : json['nama_santri']?.toString() ?? 'Santri'),
+      nisn: json['santri_nis']?.toString() ??
+          (json['santri'] is Map
+              ? json['santri']['nisn']?.toString() ?? json['santri']['nis']?.toString()
+              : json['nisn']?.toString() ?? json['nis']?.toString()),
+      kelas: json['kelas_nama']?.toString() ??
+          (json['santri'] is Map && json['santri']['kelas'] is Map
+              ? json['santri']['kelas']['nama_kelas']?.toString()
+              : json['kelas']?.toString()),
       tanggal: json['tanggal']?.toString() ?? '',
-      waktu: json['waktu']?.toString() ?? json['jam_masuk']?.toString() ?? '',
+      waktu: waktuVal,
       status: json['status']?.toString() ?? 'hadir',
-      confidence: (json['confidence'] as num?)?.toDouble(),
-      fotoUrl: json['foto_url']?.toString(),
-      metode: json['metode']?.toString() ?? 'AI_FACE',
+      confidence: conf,
+      fotoUrl: json['foto_url']?.toString() ?? json['foto']?.toString(),
+      metode: json['lokasi_kamera']?.toString() ?? json['metode']?.toString() ?? 'Kamera AI',
       catatan: json['catatan']?.toString(),
     );
   }
@@ -210,7 +226,7 @@ class PresensiSantriModel {
   bool get isHadir => status.toLowerCase() == 'hadir';
   bool get isTerlambat => status.toLowerCase() == 'terlambat';
   bool get isIzin => status.toLowerCase() == 'izin' || status.toLowerCase() == 'sakit';
-  bool get isAlpa => status.toLowerCase() == 'alpa';
+  bool get isAlpa => status.toLowerCase() == 'alpa' || status.toLowerCase() == 'tidak_hadir';
 }
 
 class SantriChildModel {
@@ -234,13 +250,13 @@ class SantriChildModel {
 
   factory SantriChildModel.fromJson(Map<String, dynamic> json) {
     return SantriChildModel(
-      id: json['id']?.toString() ?? '',
-      namaLengkap: json['nama_lengkap']?.toString() ?? '',
-      nisn: json['nisn']?.toString() ?? '',
+      id: (json['santri_id'] ?? json['id'])?.toString() ?? '',
+      namaLengkap: (json['nama_lengkap'] ?? json['nama'])?.toString() ?? '',
+      nisn: (json['nisn'] ?? json['nis'])?.toString() ?? '',
       kelasNama: json['kelas'] is Map
           ? json['kelas']['nama_kelas']?.toString()
-          : json['kelas_nama']?.toString(),
-      fotoUrl: json['foto_url']?.toString(),
+          : (json['kelas_nama'] ?? json['kelas'])?.toString(),
+      fotoUrl: (json['foto_url'] ?? json['foto'])?.toString(),
       statusKehadiranHariIni: json['status_hari_ini']?.toString() ?? 'belum_hadir',
       jamHadirHariIni: json['jam_hadir']?.toString(),
     );
@@ -313,7 +329,7 @@ class CameraModel {
   factory CameraModel.fromJson(Map<String, dynamic> json) {
     return CameraModel(
       id: json['id']?.toString() ?? '',
-      nama: json['nama']?.toString() ?? 'Kamera CCTV',
+      nama: json['nama']?.toString() ?? 'Kamera AI',
       lokasi: json['lokasi']?.toString() ?? 'Pesantren',
       tipe: json['tipe']?.toString() ?? 'rtsp',
       streamUrl: json['stream_url']?.toString() ?? '',
