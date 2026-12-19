@@ -62,20 +62,7 @@ class PresensiRepository {
       final msg = e.response?.data?['detail'] ?? 'Gagal mencatat presensi guru.';
       throw Exception(msg);
     } catch (e) {
-      // Fallback demo mock jika backend belum menyala
-      return PresensiGuruModel(
-        id: 'pg-${DateTime.now().millisecondsSinceEpoch}',
-        guruId: guruId,
-        tanggal: DateTime.now().toString().substring(0, 10),
-        jamMasuk: '${DateTime.now().hour.toString().padLeft(2, '0')}:${DateTime.now().minute.toString().padLeft(2, '0')}',
-        status: 'hadir',
-        latitude: latitude,
-        longitude: longitude,
-        jarakMeter: 38.5,
-        isWithinRadius: true,
-        fotoUrl: fotoPath,
-        catatan: catatan ?? 'Presensi GPS Geofencing Berhasil',
-      );
+      throw Exception('Gagal menghubungi server backend. Pastikan jaringan terhubung.');
     }
   }
 
@@ -198,7 +185,7 @@ class PresensiRepository {
       final response = await _client.get('/wali/my-children');
       final List data = response.data is List
           ? response.data
-          : (response.data['items'] ?? []);
+          : (response.data['data'] ?? response.data['items'] ?? []);
       return data.map((e) => SantriChildModel.fromJson(e)).toList();
     } catch (_) {
       return [];
@@ -265,12 +252,21 @@ class PresensiRepository {
 
   Future<List<NotifikasiModel>> getNotifikasi() async {
     try {
+      final token = await DioClient.getToken();
+      if (token == null || token.trim().isEmpty) {
+        return [];
+      }
       final response = await _client.get('/notifikasi/');
       final dynamic raw = response.data is Map
           ? (response.data['data'] ?? response.data['items'] ?? [])
           : (response.data is List ? response.data : []);
       if (raw is List) {
         return raw.map((e) => NotifikasiModel.fromJson(e as Map<String, dynamic>)).toList();
+      }
+      return [];
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 401 || e.response?.statusCode == 403) {
+        rethrow;
       }
       return [];
     } catch (_) {
@@ -323,33 +319,240 @@ class PresensiRepository {
   }
 
   // ══════════════════════════════════════════════════════
-  // ADMIN DASHBOARD SUMMARY
+  // ADMIN DASHBOARD SUMMARY & INTERACTIVE ATTENDANCE RECAP
   // ══════════════════════════════════════════════════════
 
-  Future<Map<String, dynamic>> getAdminSummary() async {
-    try {
-      final response = await _client.get('/dashboard/stats');
-      return response.data as Map<String, dynamic>;
-    } catch (_) {
-      return {
-        'total_santri': 0,
-        'santri_hadir_hari_ini': 0,
-        'santri_hadir': 0,
-        'santri_izin_sakit': 0,
-        'santri_alpa': 0,
-        'persentase_kehadiran': 0.0,
-        'total_guru': 0,
-        'guru_hadir_hari_ini': 0,
-        'guru_hadir': 0,
-        'kamera_aktif': 0,
-        'total_kamera': 0,
-        'ai_accuracy': 0.0,
-        'persen_hadir': 0.0,
-        'persen_izin': 0.0,
-        'persen_alfa': 0.0,
-        'izin_pending': 0,
-      };
+  static String _periodLabelFromKey(String period) {
+    switch (period.toLowerCase()) {
+      case 'daily':
+      case 'harian':
+        return 'Harian';
+      case 'weekly':
+      case 'mingguan':
+        return 'Mingguan';
+      case 'yearly':
+      case 'tahunan':
+        return 'Tahunan';
+      default:
+        return 'Bulanan';
     }
+  }
+
+  Future<Map<String, dynamic>> getAdminSummary({
+    String period = 'monthly',
+    String? date,
+    int? month,
+    int? year,
+    String? semester,
+    String? academicYear,
+  }) async {
+    final normalizedPeriod = period.trim().toLowerCase().isEmpty
+        ? 'monthly'
+        : period.trim().toLowerCase();
+    final Map<String, dynamic> queryParams = {'period': normalizedPeriod};
+    if (date != null && date.trim().isNotEmpty) {
+      queryParams['date'] = date.trim();
+    }
+    if (month != null && month >= 1 && month <= 12) {
+      queryParams['month'] = month;
+    }
+    if (year != null && year >= 1990 && year <= 2100) {
+      queryParams['year'] = year;
+    }
+    if (semester != null &&
+        semester.trim().isNotEmpty &&
+        semester.trim().toLowerCase() != 'all') {
+      queryParams['semester'] = semester.trim().toLowerCase();
+    }
+    if (academicYear != null &&
+        academicYear.trim().isNotEmpty &&
+        academicYear.trim().toLowerCase() != 'all') {
+      queryParams['tahun_ajaran'] = academicYear.trim();
+    }
+
+    try {
+      Response response;
+      try {
+        response = await _client.get(
+          '/dashboard/stats',
+          queryParameters: queryParams,
+        );
+      } catch (_) {
+        response = await _client.get(
+          '/dashboard/summary',
+          queryParameters: queryParams,
+        );
+      }
+      if (response.data is Map<String, dynamic>) {
+        return response.data as Map<String, dynamic>;
+      }
+      if (response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+    } catch (_) {}
+
+    final now = DateTime.now();
+    final targetYear = year ?? now.year;
+    final targetMonth = month ?? now.month;
+    final semKey = (semester != null && semester.trim().isNotEmpty)
+        ? semester.trim().toLowerCase()
+        : (targetMonth >= 7 ? 'ganjil' : 'genap');
+    final ta = (academicYear != null && academicYear.trim().isNotEmpty)
+        ? academicYear.trim()
+        : (semKey == 'ganjil'
+            ? '$targetYear/${targetYear + 1}'
+            : '${targetYear - 1}/$targetYear');
+    final semLabel = semKey == 'ganjil' ? 'Semester Ganjil ($ta)' : 'Semester Genap ($ta)';
+    final fallbackDate = (date != null && date.trim().isNotEmpty)
+        ? date.trim()
+        : now.toIso8601String().substring(0, 10);
+
+    return {
+      'total_santri': 0,
+      'santri_hadir_hari_ini': 0,
+      'santri_hadir': 0,
+      'santri_izin_sakit': 0,
+      'santri_izin': 0,
+      'santri_sakit': 0,
+      'santri_alpa': 0,
+      'persentase_kehadiran': 0.0,
+      'total_guru': 0,
+      'guru_hadir_hari_ini': 0,
+      'guru_hadir': 0,
+      'kamera_aktif': 0,
+      'total_kamera': 0,
+      'ai_accuracy': 0.0,
+      'persen_hadir': 0.0,
+      'persen_izin': 0.0,
+      'persen_alfa': 0.0,
+      'persen_sakit': 0.0,
+      'izin_pending': 0,
+      'period': normalizedPeriod,
+      'period_label': _periodLabelFromKey(normalizedPeriod),
+      'period_start': fallbackDate,
+      'period_end': fallbackDate,
+      'semester': semLabel,
+      'semester_key': semKey,
+      'tahun_ajaran': ta,
+      'rekap_hadir': 0,
+      'rekap_izin': 0,
+      'rekap_alfa': 0,
+      'rekap_sakit': 0,
+      'rekap_total': 0,
+      'rekap_absensi': {
+        'period': normalizedPeriod,
+        'period_label': _periodLabelFromKey(normalizedPeriod),
+        'semester': semLabel,
+        'semester_key': semKey,
+        'tahun_ajaran': ta,
+        'total': 0,
+        'unique_santri': 0,
+        'hadir': {'count': 0, 'unique_santri': 0, 'percentage': 0.0},
+        'izin': {'count': 0, 'unique_santri': 0, 'percentage': 0.0},
+        'alfa': {'count': 0, 'unique_santri': 0, 'percentage': 0.0},
+        'sakit': {'count': 0, 'unique_santri': 0, 'percentage': 0.0},
+      },
+    };
+  }
+
+  Future<Map<String, dynamic>> getDashboardAttendanceDetails({
+    required String category,
+    String period = 'monthly',
+    String? date,
+    int? month,
+    int? year,
+    String? semester,
+    String? academicYear,
+    int limit = 200,
+  }) async {
+    final Map<String, dynamic> queryParams = {
+      'category': category.trim().toLowerCase(),
+      'period': period.trim().toLowerCase(),
+      'limit': limit,
+    };
+    if (date != null && date.trim().isNotEmpty) {
+      queryParams['date'] = date.trim();
+    }
+    if (month != null && month >= 1 && month <= 12) {
+      queryParams['month'] = month;
+    }
+    if (year != null && year >= 1990 && year <= 2100) {
+      queryParams['year'] = year;
+    }
+    if (semester != null &&
+        semester.trim().isNotEmpty &&
+        semester.trim().toLowerCase() != 'all') {
+      queryParams['semester'] = semester.trim().toLowerCase();
+    }
+    if (academicYear != null &&
+        academicYear.trim().isNotEmpty &&
+        academicYear.trim().toLowerCase() != 'all') {
+      queryParams['tahun_ajaran'] = academicYear.trim();
+    }
+
+    final response = await _client.get(
+      '/dashboard/attendance-details',
+      queryParameters: queryParams,
+    );
+    if (response.data is Map<String, dynamic>) {
+      return response.data as Map<String, dynamic>;
+    }
+    if (response.data is Map) {
+      return Map<String, dynamic>.from(response.data as Map);
+    }
+    return {
+      'success': true,
+      'category': category,
+      'period': period,
+      'total': 0,
+      'unique_santri': 0,
+      'data': <dynamic>[],
+    };
+  }
+
+  Future<Map<String, dynamic>> getRecentActivities({
+    String role = 'santri',
+    String? date,
+    int limit = 8,
+  }) async {
+    final normalizedRole = role.trim().toLowerCase() == 'guru' ? 'guru' : 'santri';
+    final Map<String, dynamic> queryParams = {
+      'role': normalizedRole,
+      'limit': limit,
+    };
+    if (date != null && date.trim().isNotEmpty) {
+      queryParams['date'] = date.trim();
+    }
+
+    try {
+      Response response;
+      try {
+        response = await _client.get(
+          '/dashboard/recent-activities',
+          queryParameters: queryParams,
+        );
+      } catch (_) {
+        response = await _client.get(
+          '/attendance/recent-activities',
+          queryParameters: queryParams,
+        );
+      }
+      if (response.data is Map<String, dynamic>) {
+        return response.data as Map<String, dynamic>;
+      }
+      if (response.data is Map) {
+        return Map<String, dynamic>.from(response.data as Map);
+      }
+    } catch (_) {}
+
+    final today = date ?? DateTime.now().toIso8601String().substring(0, 10);
+    return {
+      'success': true,
+      'role': normalizedRole,
+      'date': today,
+      'total': 0,
+      'data': <dynamic>[],
+    };
   }
 
   // ══════════════════════════════════════════════════════
@@ -397,6 +600,23 @@ class PresensiRepository {
   // ADMIN: Monitoring Kamera AI CCTV & Uji Koneksi Cepat
   // ══════════════════════════════════════════════════════
 
+  Future<Map<String, dynamic>?> getActiveScheduleStatus() async {
+    try {
+      final response = await _client.get('/kamera/live-status');
+      final data = response.data;
+      if (data is Map && data['schedule_status'] is Map) {
+        return Map<String, dynamic>.from(data['schedule_status']);
+      }
+    } catch (_) {}
+    try {
+      final fallback = await _client.get('/jadwal/aktif-sekarang');
+      if (fallback.data is Map) {
+        return Map<String, dynamic>.from(fallback.data);
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<List<CameraModel>> getCameras() async {
     try {
       final response = await _client.get('/kamera/');
@@ -421,6 +641,33 @@ class PresensiRepository {
         'fps': 0.0,
         'latency_ms': 0,
       };
+    }
+  }
+
+  Future<Map<String, dynamic>> createCamera(Map<String, dynamic> data) async {
+    try {
+      final response = await _client.post('/kamera/', data: data);
+      return {'success': true, 'data': response.data};
+    } catch (e) {
+      return {'success': false, 'message': 'Gagal menambahkan kamera: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> updateCamera(String cameraId, Map<String, dynamic> data) async {
+    try {
+      final response = await _client.put('/kamera/$cameraId', data: data);
+      return {'success': true, 'data': response.data};
+    } catch (e) {
+      return {'success': false, 'message': 'Gagal memperbarui data kamera: $e'};
+    }
+  }
+
+  Future<Map<String, dynamic>> deleteCamera(String cameraId) async {
+    try {
+      final response = await _client.delete('/kamera/$cameraId');
+      return {'success': true, 'data': response.data};
+    } catch (e) {
+      return {'success': false, 'message': 'Gagal menghapus kamera: $e'};
     }
   }
 

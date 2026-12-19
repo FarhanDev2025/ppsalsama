@@ -13,6 +13,8 @@ import '../../core/constants/app_constants.dart';
 import '../../core/network/dio_client.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
+import '../guru/jadwal_page.dart';
+import '../widgets/common/active_schedule_status_banner.dart';
 
 class CctvMonitoringPage extends StatefulWidget {
   final dynamic initialCameraId; // Mendukung String ('1') maupun int (1)
@@ -51,6 +53,8 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
 
   // Real-time Detection Logs (YOLO + ArcFace Presensi)
   List<Map<String, dynamic>> _detectionLogs = [];
+  List<Map<String, dynamic>> _heldRecognitionLogs = [];
+  Map<String, dynamic>? _scheduleStatus;
   bool _isLoadingLogs = false;
   Timer? _logPollingTimer;
 
@@ -110,17 +114,33 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
         }
       }
 
-      if (cvLive == null) {
-        try {
-          final liveRes = await _dio.get('/kamera/live-status');
-          if (liveRes.data is Map && liveRes.data['cv_lab'] is Map) {
+      Map<String, dynamic>? scheduleStatus;
+      try {
+        final liveRes = await _dio.get('/kamera/live-status');
+        if (liveRes.data is Map) {
+          if (cvLive == null && liveRes.data['cv_lab'] is Map) {
             cvLive = Map<String, dynamic>.from(liveRes.data['cv_lab']);
+          }
+          if (liveRes.data['schedule_status'] is Map) {
+            scheduleStatus = Map<String, dynamic>.from(liveRes.data['schedule_status']);
+          }
+        }
+      } catch (_) {}
+
+      if (scheduleStatus == null) {
+        try {
+          final schedRes = await _dio.get('/jadwal/aktif-sekarang');
+          if (schedRes.data is Map) {
+            scheduleStatus = Map<String, dynamic>.from(schedRes.data);
           }
         } catch (_) {}
       }
 
       if (mounted) {
         setState(() {
+          if (scheduleStatus != null) {
+            _scheduleStatus = scheduleStatus;
+          }
           if (cvLive != null) {
             _cvLabReachable = cvLive['reachable'] == true;
             _cvLabRunning = cvLive['running'] == true;
@@ -260,6 +280,28 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
     try {
       _isLoadingLogs = true;
       final res = await _dio.get('/presensi-santri/?per_page=12');
+      List<Map<String, dynamic>> heldLogs = _heldRecognitionLogs;
+      Map<String, dynamic>? nextSched = _scheduleStatus;
+
+      try {
+        final recRes = await _dio.get('/presensi-santri/recognition-events?per_page=8&is_matched=true');
+        if (recRes.data is Map && recRes.data['data'] is List) {
+          heldLogs = (recRes.data['data'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .where((e) => (e['event_type'] ?? '').toString().startsWith('rejected_'))
+              .take(5)
+              .toList();
+        }
+      } catch (_) {}
+
+      try {
+        final liveRes = await _dio.get('/kamera/live-status');
+        if (liveRes.data is Map && liveRes.data['schedule_status'] is Map) {
+          nextSched = Map<String, dynamic>.from(liveRes.data['schedule_status']);
+        }
+      } catch (_) {}
+
       if (res.data != null && mounted) {
         List<Map<String, dynamic>> logs = [];
         if (res.data is Map && res.data['data'] is List) {
@@ -267,7 +309,16 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
         } else if (res.data is List) {
           logs = List<Map<String, dynamic>>.from(res.data);
         }
-        setState(() => _detectionLogs = logs);
+        setState(() {
+          _detectionLogs = logs;
+          _heldRecognitionLogs = heldLogs;
+          if (nextSched != null) _scheduleStatus = nextSched;
+        });
+      } else if (mounted) {
+        setState(() {
+          _heldRecognitionLogs = heldLogs;
+          if (nextSched != null) _scheduleStatus = nextSched;
+        });
       }
     } catch (_) {
       // Abaikan transient network polling error
@@ -433,6 +484,21 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
                   children: [
                     // ── 1. Pemilih Kamera (Horizontal Chips / Dropdown) ──
                     _buildCameraSelector(),
+
+                    if (_scheduleStatus != null) ...[
+                      const SizedBox(height: 12),
+                      ActiveScheduleStatusBanner(
+                        scheduleStatus: _scheduleStatus,
+                        onManageScheduleTap: isAdmin
+                            ? () async {
+                                await Navigator.of(context).push(
+                                  MaterialPageRoute(builder: (_) => const JadwalPage(showBackButton: true)),
+                                );
+                                if (mounted) _loadCameras();
+                              }
+                            : null,
+                      ),
+                    ],
 
                     const SizedBox(height: 12),
 
@@ -1186,6 +1252,20 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
                               ),
                             ],
                           ),
+                          if ((log['mata_pelajaran_nama'] ?? '').toString().trim().isNotEmpty ||
+                              (log['guru_nama'] ?? '').toString().trim().isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              '${log['mata_pelajaran_nama'] ?? '-'}${(log['guru_nama'] ?? '').toString().trim().isNotEmpty ? ' • ${log['guru_nama']}' : ''}',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                color: AppColors.emerald700,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -1227,6 +1307,55 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
               );
             },
           ),
+        if (_heldRecognitionLogs.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFBEB),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFFDE68A)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.info_outline_rounded, size: 16, color: Color(0xFFB45309)),
+                    SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Deteksi Wajah Ditahan (Prasyarat Akademik):',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF92400E),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ..._heldRecognitionLogs.map((ev) {
+                  final sNama = (ev['santri_nama'] ?? 'Santri').toString();
+                  final reason = (ev['reason'] ?? 'Tidak ada jadwal pembelajaran aktif saat ini').toString();
+                  return Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text(
+                      '• $sNama: $reason',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Color(0xFFA16207),
+                        height: 1.35,
+                      ),
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }

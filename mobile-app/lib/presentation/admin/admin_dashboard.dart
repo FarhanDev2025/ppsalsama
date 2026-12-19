@@ -10,7 +10,9 @@ import '../widgets/admin/admin_broadcast_modal.dart';
 import '../notifikasi/notifikasi_page.dart';
 import '../home/widgets/recent_attendance_activity_card.dart';
 import '../home/widgets/rekap_absensi_global_card.dart';
+import '../guru/jadwal_page.dart';
 import '../widgets/cards/kpi_card.dart';
+import '../widgets/common/active_schedule_status_banner.dart';
 import '../widgets/common/pesantren_app_bar.dart';
 
 class AdminDashboard extends StatefulWidget {
@@ -30,6 +32,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
       provider.fetchRecentActivities();
       provider.fetchPendingUsers();
       provider.fetchCameras();
+      provider.fetchActiveScheduleStatus();
       provider.fetchAuditLogs();
     });
   }
@@ -41,6 +44,7 @@ class _AdminDashboardState extends State<AdminDashboard> {
       provider.fetchRecentActivities(),
       provider.fetchPendingUsers(),
       provider.fetchCameras(),
+      provider.fetchActiveScheduleStatus(),
       provider.fetchAuditLogs(),
     ]);
   }
@@ -216,6 +220,19 @@ class _AdminDashboardState extends State<AdminDashboard> {
                     ),
 
                     const SizedBox(height: 18),
+
+                    if (presensiProvider.activeScheduleStatus != null) ...[
+                      ActiveScheduleStatusBanner(
+                        scheduleStatus: presensiProvider.activeScheduleStatus,
+                        onManageScheduleTap: () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const JadwalPage(showBackButton: true)),
+                          );
+                          if (mounted) _refreshAll();
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                    ],
 
                     // ── Menu Cepat Administrator Mobile (4 Actions)
                     const Text(

@@ -1,14 +1,28 @@
 // lib/core/providers/presensi_provider.dart
 // State management untuk Presensi Guru, Koreksi Santri, AI Assistant, & GPS Geofencing
 
+import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import '../../data/models/presensi_model.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/presensi_repository.dart';
 import '../constants/app_constants.dart';
+import '../network/dio_client.dart';
+import '../services/notification_service.dart';
 
 class PresensiProvider with ChangeNotifier {
+  static PresensiProvider? _globalInstance;
+
+  static void stopGlobalNotificationPolling() {
+    _globalInstance?.stopNotificationPolling();
+  }
+
+  PresensiProvider() {
+    _globalInstance = this;
+  }
+
   final PresensiRepository _repo = PresensiRepository();
 
   // ── GPS Geofence State
@@ -43,15 +57,35 @@ class PresensiProvider with ChangeNotifier {
   // ── Admin Summary & Management State
   Map<String, dynamic>? _adminSummary;
   bool _isLoadingAdmin = false;
+  String _selectedRecapPeriod = 'monthly';
+  String? _selectedRecapDate;
+  int? _selectedRecapMonth;
+  int? _selectedRecapYear;
+  String? _selectedRecapSemester;
+  String? _selectedRecapAcademicYear;
+  bool _isLoadingRecap = false;
+  int _recapRequestToken = 0;
+  Map<String, dynamic>? _attendanceDetails;
+  bool _isLoadingAttendanceDetails = false;
+  String? _attendanceDetailsError;
   List<UserModel> _pendingUsers = [];
   bool _isLoadingPendingUsers = false;
   List<CameraModel> _cameraList = [];
   bool _isLoadingCameras = false;
+  Map<String, dynamic>? _activeScheduleStatus;
   final Map<String, bool> _cameraTestingState = {};
   final Map<String, Map<String, dynamic>> _cameraTestResults = {};
   bool _isSendingBroadcast = false;
   List<AuditLogModel> _auditLogs = [];
   bool _isLoadingAuditLogs = false;
+
+  // ── Recent Attendance Activities State (Today Only, Santri / Guru)
+  List<Map<String, dynamic>> _recentActivities = [];
+  String _recentActivityRole = 'santri';
+  String _recentActivityDate = DateTime.now().toIso8601String().substring(0, 10);
+  int _recentActivityTotal = 0;
+  bool _isLoadingRecentActivities = false;
+  int _recentRequestToken = 0;
 
   // ── AI Assistant Chat State
   final List<Map<String, String>> _chatMessages = [
@@ -93,16 +127,38 @@ class PresensiProvider with ChangeNotifier {
 
   Map<String, dynamic>? get adminSummary => _adminSummary;
   bool get isLoadingAdmin => _isLoadingAdmin;
+  String get selectedRecapPeriod => _selectedRecapPeriod;
+  String? get selectedRecapDate => _selectedRecapDate;
+  int? get selectedRecapMonth => _selectedRecapMonth;
+  int? get selectedRecapYear => _selectedRecapYear;
+  String? get selectedRecapSemester => _selectedRecapSemester;
+  String? get selectedRecapAcademicYear => _selectedRecapAcademicYear;
+  bool get hasCustomRecapFilters =>
+      _selectedRecapDate != null ||
+      _selectedRecapMonth != null ||
+      _selectedRecapYear != null ||
+      _selectedRecapSemester != null ||
+      _selectedRecapAcademicYear != null;
+  bool get isLoadingRecap => _isLoadingRecap;
+  Map<String, dynamic>? get attendanceDetails => _attendanceDetails;
+  bool get isLoadingAttendanceDetails => _isLoadingAttendanceDetails;
+  String? get attendanceDetailsError => _attendanceDetailsError;
   List<UserModel> get pendingUsers => _pendingUsers;
   int get pendingUsersCount => _pendingUsers.length;
   bool get isLoadingPendingUsers => _isLoadingPendingUsers;
   List<CameraModel> get cameraList => _cameraList;
   bool get isLoadingCameras => _isLoadingCameras;
+  Map<String, dynamic>? get activeScheduleStatus => _activeScheduleStatus;
   Map<String, bool> get cameraTestingState => _cameraTestingState;
   Map<String, Map<String, dynamic>> get cameraTestResults => _cameraTestResults;
   bool get isSendingBroadcast => _isSendingBroadcast;
   List<AuditLogModel> get auditLogs => _auditLogs;
   bool get isLoadingAuditLogs => _isLoadingAuditLogs;
+  List<Map<String, dynamic>> get recentActivities => _recentActivities;
+  String get recentActivityRole => _recentActivityRole;
+  String get recentActivityDate => _recentActivityDate;
+  int get recentActivityTotal => _recentActivityTotal;
+  bool get isLoadingRecentActivities => _isLoadingRecentActivities;
 
   List<Map<String, String>> get chatMessages => _chatMessages;
   bool get isAiLoading => _isAiLoading;
@@ -411,13 +467,71 @@ class PresensiProvider with ChangeNotifier {
   // NOTIFIKASI ACTIONS
   // ══════════════════════════════════════════════════════
 
+  Timer? _notifPollTimer;
+
+  /// Memulai sinkronisasi notifikasi real-time di background (setiap 10 detik)
+  Future<void> startNotificationPolling() async {
+    // 1. Cek token terlebih dahulu; jika tidak ada, hentikan polling dan batalkan timer
+    final token = await DioClient.getToken();
+    if (token == null || token.trim().isEmpty) {
+      stopNotificationPolling();
+      return;
+    }
+
+    _notifPollTimer?.cancel();
+    await fetchNotifikasiSilently();
+    _notifPollTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      fetchNotifikasiSilently();
+    });
+  }
+
+  void stopNotificationPolling() {
+    if (_notifPollTimer != null) {
+      _notifPollTimer?.cancel();
+      _notifPollTimer = null;
+      debugPrint('[NOTIF POLLING] Polling notifikasi dihentikan.');
+    }
+  }
+
+  /// Ambil notifikasi secara berkala tanpa menyetel flag _isLoadingNotif (mencegah flickering UI)
+  Future<void> fetchNotifikasiSilently() async {
+    // 1. Cek ketersediaan token di memori / storage sebelum melakukan API request
+    final token = await DioClient.getToken();
+    if (token == null || token.trim().isEmpty) {
+      stopNotificationPolling();
+      return;
+    }
+
+    try {
+      final res = await _repo.getNotifikasi();
+      final hasChanges = res.length != _notifikasiList.length ||
+          res.any((n) => !_notifikasiList.any((old) => old.id == n.id && old.isRead == n.isRead));
+      if (hasChanges) {
+        _notifikasiList = res;
+        NotificationService().processIncomingNotifications(res);
+        notifyListeners();
+      }
+    } on DioException catch (e) {
+      // Jika terjadi error 401 atau 403, hentikan polling seketika agar tidak terjadi loop auto-logout
+      if (e.response?.statusCode == 401 || e.response?.statusCode == 403) {
+        stopNotificationPolling();
+      }
+    } catch (_) {}
+  }
+
   Future<void> fetchNotifikasi() async {
+    final token = await DioClient.getToken();
+    if (token == null || token.trim().isEmpty) {
+      return;
+    }
+
     _isLoadingNotif = true;
     notifyListeners();
 
     try {
       final res = await _repo.getNotifikasi();
       _notifikasiList = res;
+      NotificationService().processIncomingNotifications(res);
     } catch (_) {
       // Keep existing notifications
     } finally {
@@ -478,21 +592,361 @@ class PresensiProvider with ChangeNotifier {
   }
 
   // ══════════════════════════════════════════════════════
-  // ADMIN SUMMARY ACTIONS
+  // ADMIN SUMMARY & DYNAMIC REKAP PERIOD ACTIONS
   // ══════════════════════════════════════════════════════
 
-  Future<void> fetchAdminSummary() async {
-    _isLoadingAdmin = true;
+  static (int, int)? _parseAcademicYearBounds(String? ta) {
+    if (ta == null || ta.trim().isEmpty) return null;
+    final parts = ta.trim().replaceAll('-', '/').split('/');
+    if (parts.length != 2) return null;
+    final s = int.tryParse(parts[0].trim());
+    final e = int.tryParse(parts[1].trim());
+    if (s == null || e == null || e != s + 1) return null;
+    return (s, e);
+  }
+
+  Future<void> fetchAdminSummary({
+    String? period,
+    String? date,
+    int? month,
+    int? year,
+    String? semester,
+    String? academicYear,
+    bool showFullLoading = false,
+  }) async {
+    final targetPeriod = (period ?? _selectedRecapPeriod).trim().toLowerCase();
+    _selectedRecapPeriod = targetPeriod.isEmpty ? 'monthly' : targetPeriod;
+    final effectiveDate = date ?? _selectedRecapDate;
+    final effectiveMonth = month ?? _selectedRecapMonth;
+    final effectiveYear = year ?? _selectedRecapYear;
+    final effectiveSemester = semester ?? _selectedRecapSemester;
+    final effectiveAcademicYear = academicYear ?? _selectedRecapAcademicYear;
+    final int reqToken = ++_recapRequestToken;
+
+    if (showFullLoading || _adminSummary == null) {
+      _isLoadingAdmin = true;
+    }
+    _isLoadingRecap = true;
     notifyListeners();
 
     try {
-      _adminSummary = await _repo.getAdminSummary();
+      final result = await _repo.getAdminSummary(
+        period: _selectedRecapPeriod,
+        date: effectiveDate,
+        month: effectiveMonth,
+        year: effectiveYear,
+        semester: effectiveSemester,
+        academicYear: effectiveAcademicYear,
+      );
+      if (reqToken != _recapRequestToken) return;
+      _adminSummary = result;
     } catch (_) {
-      _adminSummary = null;
+      if (reqToken != _recapRequestToken) return;
+      _adminSummary ??= null;
     } finally {
-      _isLoadingAdmin = false;
+      if (reqToken == _recapRequestToken) {
+        _isLoadingAdmin = false;
+        _isLoadingRecap = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> setRecapPeriod(String period) async {
+    final normalized = period.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    _selectedRecapPeriod = normalized;
+    if (normalized == 'daily' || normalized == 'weekly') {
+      if (_selectedRecapDate == null) {
+        _selectedRecapMonth = null;
+        _selectedRecapYear = null;
+        _selectedRecapSemester = null;
+        _selectedRecapAcademicYear = null;
+      } else {
+        _selectedRecapMonth = null;
+        _selectedRecapSemester = null;
+      }
+    } else if (normalized == 'monthly') {
+      _selectedRecapDate = null;
+      if (_selectedRecapMonth == null) {
+        _selectedRecapYear = null;
+        _selectedRecapSemester = null;
+        _selectedRecapAcademicYear = null;
+      }
+    } else if (normalized == 'yearly') {
+      _selectedRecapDate = null;
+      _selectedRecapMonth = null;
+    }
+    notifyListeners();
+    await fetchAdminSummary(period: normalized, showFullLoading: false);
+  }
+
+  Future<void> setRecapDateFilter(DateTime? pickedDate) async {
+    if (pickedDate == null) {
+      _selectedRecapDate = null;
+      _selectedRecapPeriod = _selectedRecapMonth != null
+          ? 'monthly'
+          : (hasCustomRecapFilters ? 'yearly' : 'monthly');
+    } else {
+      final y = pickedDate.year;
+      final m = pickedDate.month;
+      final d = pickedDate.day;
+      _selectedRecapDate =
+          '${y.toString().padLeft(4, '0')}-${m.toString().padLeft(2, '0')}-${d.toString().padLeft(2, '0')}';
+      _selectedRecapMonth = m;
+      _selectedRecapYear = y;
+      _selectedRecapSemester = m >= 7 ? 'ganjil' : 'genap';
+      _selectedRecapAcademicYear = m >= 7 ? '$y/${y + 1}' : '${y - 1}/$y';
+      _selectedRecapPeriod = 'daily';
+    }
+    notifyListeners();
+    await fetchAdminSummary(showFullLoading: false);
+  }
+
+  Future<void> setRecapMonthFilter(int? month) async {
+    _selectedRecapDate = null;
+    _selectedRecapMonth = month;
+    if (month != null) {
+      final bounds = _parseAcademicYearBounds(_selectedRecapAcademicYear);
+      final int targetYear = bounds != null
+          ? (month >= 7 ? bounds.$1 : bounds.$2)
+          : (_selectedRecapYear ?? DateTime.now().year);
+      _selectedRecapYear = targetYear;
+      _selectedRecapSemester = month >= 7 ? 'ganjil' : 'genap';
+      _selectedRecapAcademicYear =
+          month >= 7 ? '$targetYear/${targetYear + 1}' : '${targetYear - 1}/$targetYear';
+      _selectedRecapPeriod = 'monthly';
+    } else {
+      final bounds = _parseAcademicYearBounds(_selectedRecapAcademicYear);
+      if (bounds != null) {
+        if (_selectedRecapSemester == 'ganjil') {
+          _selectedRecapYear = bounds.$1;
+        } else if (_selectedRecapSemester == 'genap') {
+          _selectedRecapYear = bounds.$2;
+        } else {
+          _selectedRecapYear = null;
+        }
+        _selectedRecapPeriod = 'yearly';
+      } else if (_selectedRecapSemester != null || _selectedRecapYear != null) {
+        _selectedRecapPeriod = 'yearly';
+      } else {
+        _selectedRecapPeriod = 'monthly';
+      }
+    }
+    notifyListeners();
+    await fetchAdminSummary(showFullLoading: false);
+  }
+
+  Future<void> setRecapSemesterFilter(String? semester) async {
+    _selectedRecapDate = null;
+    final cleanSem = (semester == null ||
+            semester.trim().isEmpty ||
+            semester.trim().toLowerCase() == 'all')
+        ? null
+        : semester.trim().toLowerCase();
+    _selectedRecapSemester = cleanSem;
+
+    if (cleanSem != null) {
+      if (_selectedRecapMonth != null) {
+        if ((cleanSem == 'ganjil' && _selectedRecapMonth! < 7) ||
+            (cleanSem == 'genap' && _selectedRecapMonth! > 6)) {
+          _selectedRecapMonth = null;
+        }
+      }
+      final bounds = _parseAcademicYearBounds(_selectedRecapAcademicYear);
+      if (bounds != null) {
+        _selectedRecapYear = cleanSem == 'ganjil' ? bounds.$1 : bounds.$2;
+      } else {
+        final int y = _selectedRecapYear ?? DateTime.now().year;
+        _selectedRecapYear = y;
+        _selectedRecapAcademicYear = cleanSem == 'ganjil' ? '$y/${y + 1}' : '${y - 1}/$y';
+      }
+      if (_selectedRecapMonth == null) {
+        _selectedRecapPeriod = 'yearly';
+      }
+    } else {
+      if (_selectedRecapAcademicYear != null && _selectedRecapMonth == null) {
+        _selectedRecapYear = null;
+      }
+      if (_selectedRecapMonth == null && _selectedRecapAcademicYear == null) {
+        _selectedRecapPeriod = _selectedRecapYear != null ? 'yearly' : 'monthly';
+      }
+    }
+    notifyListeners();
+    await fetchAdminSummary(showFullLoading: false);
+  }
+
+  Future<void> setRecapAcademicYearFilter(String? academicYear) async {
+    _selectedRecapDate = null;
+    final cleanTa = (academicYear == null ||
+            academicYear.trim().isEmpty ||
+            academicYear.trim().toLowerCase() == 'all')
+        ? null
+        : academicYear.trim();
+    _selectedRecapAcademicYear = cleanTa;
+
+    final bounds = _parseAcademicYearBounds(cleanTa);
+    if (bounds != null) {
+      if (_selectedRecapMonth != null) {
+        _selectedRecapYear = _selectedRecapMonth! >= 7 ? bounds.$1 : bounds.$2;
+        _selectedRecapPeriod = 'monthly';
+      } else if (_selectedRecapSemester == 'ganjil') {
+        _selectedRecapYear = bounds.$1;
+        _selectedRecapPeriod = 'yearly';
+      } else if (_selectedRecapSemester == 'genap') {
+        _selectedRecapYear = bounds.$2;
+        _selectedRecapPeriod = 'yearly';
+      } else {
+        _selectedRecapYear = null;
+        _selectedRecapPeriod = 'yearly';
+      }
+    } else {
+      if (_selectedRecapMonth == null && _selectedRecapSemester == null) {
+        _selectedRecapYear = null;
+        _selectedRecapPeriod = 'monthly';
+      }
+    }
+    notifyListeners();
+    await fetchAdminSummary(showFullLoading: false);
+  }
+
+  Future<void> setRecapYearFilter(int? year) async {
+    _selectedRecapDate = null;
+    _selectedRecapYear = year;
+    if (year != null) {
+      if (_selectedRecapMonth != null) {
+        _selectedRecapAcademicYear =
+            _selectedRecapMonth! >= 7 ? '$year/${year + 1}' : '${year - 1}/$year';
+        _selectedRecapPeriod = 'monthly';
+      } else if (_selectedRecapSemester == 'ganjil') {
+        _selectedRecapAcademicYear = '$year/${year + 1}';
+        _selectedRecapPeriod = 'yearly';
+      } else if (_selectedRecapSemester == 'genap') {
+        _selectedRecapAcademicYear = '${year - 1}/$year';
+        _selectedRecapPeriod = 'yearly';
+      } else {
+        _selectedRecapAcademicYear = null;
+        _selectedRecapPeriod = 'yearly';
+      }
+    } else if (_selectedRecapMonth == null &&
+        _selectedRecapSemester == null &&
+        _selectedRecapAcademicYear == null) {
+      _selectedRecapPeriod = 'monthly';
+    }
+    notifyListeners();
+    await fetchAdminSummary(showFullLoading: false);
+  }
+
+  Future<void> resetRecapFilters({String period = 'monthly'}) async {
+    _selectedRecapDate = null;
+    _selectedRecapMonth = null;
+    _selectedRecapYear = null;
+    _selectedRecapSemester = null;
+    _selectedRecapAcademicYear = null;
+    _selectedRecapPeriod = period;
+    notifyListeners();
+    await fetchAdminSummary(period: period, showFullLoading: false);
+  }
+
+  Future<Map<String, dynamic>?> fetchAttendanceDetails({
+    required String category,
+    String? period,
+    String? date,
+    int? month,
+    int? year,
+    String? semester,
+    String? academicYear,
+    int limit = 200,
+  }) async {
+    final targetPeriod = (period ?? _selectedRecapPeriod).trim().toLowerCase();
+    final targetDate = date ?? _selectedRecapDate;
+    final targetMonth = month ?? _selectedRecapMonth;
+    final targetYear = year ?? _selectedRecapYear;
+    final targetSemester = semester ?? _selectedRecapSemester;
+    final targetAcademicYear = academicYear ?? _selectedRecapAcademicYear;
+
+    _isLoadingAttendanceDetails = true;
+    _attendanceDetailsError = null;
+    notifyListeners();
+
+    try {
+      final res = await _repo.getDashboardAttendanceDetails(
+        category: category,
+        period: targetPeriod,
+        date: targetDate,
+        month: targetMonth,
+        year: targetYear,
+        semester: targetSemester,
+        academicYear: targetAcademicYear,
+        limit: limit,
+      );
+      _attendanceDetails = res;
+      return res;
+    } catch (e) {
+      _attendanceDetailsError = 'Gagal memuat rincian absensi: $e';
+      return null;
+    } finally {
+      _isLoadingAttendanceDetails = false;
       notifyListeners();
     }
+  }
+
+  Future<void> fetchRecentActivities({
+    String? role,
+    String? date,
+    int limit = 8,
+  }) async {
+    final targetRole = (role ?? _recentActivityRole).trim().toLowerCase() == 'guru'
+        ? 'guru'
+        : 'santri';
+    _recentActivityRole = targetRole;
+    final int reqToken = ++_recentRequestToken;
+
+    _isLoadingRecentActivities = true;
+    notifyListeners();
+
+    try {
+      final res = await _repo.getRecentActivities(
+        role: targetRole,
+        date: date,
+        limit: limit,
+      );
+      if (reqToken != _recentRequestToken) return;
+      final rawList = res['data'] is List ? res['data'] as List : const [];
+      _recentActivities = rawList
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+      final resDate = res['date']?.toString().trim();
+      if (resDate != null && resDate.isNotEmpty) {
+        _recentActivityDate = resDate;
+      }
+      final rawTotal = res['total'];
+      _recentActivityTotal = rawTotal is int
+          ? rawTotal
+          : (rawTotal is num ? rawTotal.toInt() : _recentActivities.length);
+    } catch (_) {
+      if (reqToken != _recentRequestToken) return;
+      _recentActivities = [];
+      _recentActivityTotal = 0;
+    } finally {
+      if (reqToken == _recentRequestToken) {
+        _isLoadingRecentActivities = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> setRecentActivityRole(String role) async {
+    final normalized = role.trim().toLowerCase() == 'guru' ? 'guru' : 'santri';
+    if (normalized == _recentActivityRole && !_isLoadingRecentActivities) {
+      await fetchRecentActivities(role: normalized);
+      return;
+    }
+    _recentActivityRole = normalized;
+    _recentActivities = [];
+    notifyListeners();
+    await fetchRecentActivities(role: normalized);
   }
 
   // ══════════════════════════════════════════════════════
@@ -520,6 +974,16 @@ class PresensiProvider with ChangeNotifier {
       notifyListeners();
     }
     return success;
+  }
+
+  Future<void> fetchActiveScheduleStatus() async {
+    try {
+      final res = await _repo.getActiveScheduleStatus();
+      if (res != null) {
+        _activeScheduleStatus = res;
+        notifyListeners();
+      }
+    } catch (_) {}
   }
 
   Future<void> fetchCameras() async {
@@ -562,6 +1026,32 @@ class PresensiProvider with ChangeNotifier {
       _cameraTestingState[cameraId] = false;
       notifyListeners();
     }
+  }
+
+  Future<Map<String, dynamic>> addCamera(Map<String, dynamic> data) async {
+    final res = await _repo.createCamera(data);
+    if (res['success'] == true) {
+      await fetchCameras();
+    }
+    return res;
+  }
+
+  Future<Map<String, dynamic>> editCamera(String cameraId, Map<String, dynamic> data) async {
+    final res = await _repo.updateCamera(cameraId, data);
+    if (res['success'] == true) {
+      await fetchCameras();
+    }
+    return res;
+  }
+
+  Future<Map<String, dynamic>> removeCamera(String cameraId) async {
+    final res = await _repo.deleteCamera(cameraId);
+    if (res['success'] == true) {
+      _cameraList.removeWhere((c) => c.id == cameraId);
+      notifyListeners();
+      await fetchCameras();
+    }
+    return res;
   }
 
   Future<void> fetchAuditLogs() async {
@@ -614,5 +1104,14 @@ class PresensiProvider with ChangeNotifier {
   void clearAllNotifikasi() {
     _notifikasiList.clear();
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    stopNotificationPolling();
+    if (_globalInstance == this) {
+      _globalInstance = null;
+    }
+    super.dispose();
   }
 }

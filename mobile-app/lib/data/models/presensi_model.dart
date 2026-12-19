@@ -34,7 +34,7 @@ class JadwalModel {
       jamSelesai: json['jam_selesai']?.toString() ?? '',
       mapelNama: json['mata_pelajaran'] is Map
           ? json['mata_pelajaran']['nama']?.toString()
-          : json['mapel_nama']?.toString(),
+          : (json['mata_pelajaran_nama'] ?? json['mapel_nama'])?.toString(),
       mapelKode: json['mata_pelajaran'] is Map
           ? json['mata_pelajaran']['kode']?.toString()
           : json['mapel_kode']?.toString(),
