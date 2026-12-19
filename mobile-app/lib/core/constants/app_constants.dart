@@ -5,17 +5,19 @@ class AppConstants {
   AppConstants._();
 
   // ── API Network Configuration
-  // IP Wi-Fi / LAN laptop saat ini: 10.10.1.72 (dapat diakses langsung oleh HP fisik di jaringan Wi-Fi yang sama)
-  static const String defaultHost = '10.10.1.72';
-  static const String lanHost = '10.10.1.72';
-  static const String apiHost = String.fromEnvironment('API_HOST', defaultValue: defaultHost);
+  // Default ke 127.0.0.1:8000 (USB adb reverse tcp:8000 tcp:8000), mudah diganti ke IP Wi-Fi laptop
+  static const String defaultHost = '127.0.0.1';
+  static const String lanHost = '192.168.0.114';
+  static const String apiHost = '127.0.0.1';
   static const String fallbackHost = '127.0.0.1';
-  static const String baseUrl = 'http://$apiHost:8000';
+  static const String emulatorHost = '10.0.2.2';
+  static const String baseUrl = 'http://127.0.0.1:8000';
   static const String apiVersion = '/api/v1';
   static const String apiBaseUrl = '$baseUrl$apiVersion';
 
   // ── Storage keys
   static const String keyServerHost = 'custom_server_host';
+  static const String keyServerPort = 'custom_server_port';
 
   // ── Token keys (flutter_secure_storage)
   static const String keyAccessToken = 'access_token';
@@ -23,7 +25,7 @@ class AppConstants {
   static const String keyUserProfile = 'user_profile';
 
   // ── Timeouts
-  static const int connectTimeout = 10; // seconds
+  static const int connectTimeout = 15; // seconds
   static const int receiveTimeout = 30;
 
   // ── Geofence (Sinkron dengan koordinat backend di config.py)

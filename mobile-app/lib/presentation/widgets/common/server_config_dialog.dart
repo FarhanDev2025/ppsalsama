@@ -31,9 +31,8 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
   @override
   void initState() {
     super.initState();
-    final currentHost = DioClient().currentHost;
-    _hostController = TextEditingController(text: currentHost);
-    _portController = TextEditingController(text: '8000');
+    _hostController = TextEditingController(text: DioClient().currentHost);
+    _portController = TextEditingController(text: DioClient().currentPort.toString());
   }
 
   @override
@@ -44,10 +43,10 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
   }
 
   Future<void> _handleTest() async {
-    final host = _hostController.text.trim();
+    final rawHost = _hostController.text.trim();
     final port = int.tryParse(_portController.text.trim()) ?? 8000;
 
-    if (host.isEmpty) {
+    if (rawHost.isEmpty) {
       setState(() {
         _testResult = 'IP Address tidak boleh kosong';
         _testSuccess = false;
@@ -55,38 +54,43 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
       return;
     }
 
+    final norm = DioClient.normalizeServerTarget(rawHost, fallbackPort: port);
+    _hostController.text = norm.host;
+    _portController.text = norm.port.toString();
+
     setState(() {
       _isTesting = true;
       _testResult = null;
       _testSuccess = null;
     });
 
-    final success = await DioClient().testConnection(host, port: port);
+    final result = await DioClient().testConnectionDetailed(norm.host, port: norm.port);
 
     if (mounted) {
       setState(() {
         _isTesting = false;
-        _testSuccess = success;
-        _testResult = success
-            ? '✅ Berhasil terhubung ke Backend (http://$host:$port)'
-            : '❌ Gagal terhubung. Pastikan laptop & HP terhubung ke Wi-Fi yang sama.';
+        _testSuccess = result.success;
+        _testResult = result.success
+            ? '✅ ${result.message}'
+            : '❌ ${result.message}. Pastikan Backend 8000 aktif & jalur USB/Wi-Fi tersambung.';
       });
     }
   }
 
   Future<void> _handleSave() async {
-    final host = _hostController.text.trim();
+    final rawHost = _hostController.text.trim();
     final port = int.tryParse(_portController.text.trim()) ?? 8000;
 
-    if (host.isEmpty) return;
+    if (rawHost.isEmpty) return;
 
-    await DioClient().setServerHost(host, port: port);
+    final norm = DioClient.normalizeServerTarget(rawHost, fallbackPort: port);
+    await DioClient().setServerHost(norm.host, port: norm.port);
 
     if (mounted) {
       Navigator.of(context).pop();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('IP Server berhasil diubah ke: http://$host:$port/api/v1'),
+          content: Text('IP Server berhasil diubah ke: ${DioClient.buildApiBaseUrl(norm.host, port: norm.port)}'),
           backgroundColor: AppColors.emerald700,
         ),
       );
@@ -154,7 +158,7 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
                   prefixIcon: const Icon(Icons.computer_rounded, size: 20),
                   suffixIcon: IconButton(
                     icon: const Icon(Icons.restore, size: 18),
-                    tooltip: 'Reset ke default (127.0.0.1)',
+                    tooltip: 'Reset ke default (${AppConstants.defaultHost})',
                     onPressed: () {
                       _hostController.text = AppConstants.defaultHost;
                     },
@@ -188,19 +192,30 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
                 spacing: 8,
                 children: [
                   ActionChip(
-                    label: const Text('Wi-Fi LAN (10.10.1.72)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppColors.emerald800)),
+                    label: const Text('USB adb reverse (127.0.0.1)', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppColors.emerald800)),
                     backgroundColor: AppColors.emerald100,
                     side: const BorderSide(color: AppColors.emerald600),
                     onPressed: () {
-                      _hostController.text = '10.10.1.72';
+                      _hostController.text = AppConstants.defaultHost;
+                      _portController.text = '8000';
                     },
                   ),
                   ActionChip(
-                    label: const Text('USB adb reverse (127.0.0.1)', style: TextStyle(fontSize: 11)),
+                    label: const Text('Wi-Fi / LAN (${AppConstants.lanHost})', style: TextStyle(fontSize: 11)),
                     backgroundColor: AppColors.emerald50,
                     side: const BorderSide(color: AppColors.emerald200),
                     onPressed: () {
-                      _hostController.text = '127.0.0.1';
+                      _hostController.text = AppConstants.lanHost;
+                      _portController.text = '8000';
+                    },
+                  ),
+                  ActionChip(
+                    label: const Text('Emulator (10.0.2.2)', style: TextStyle(fontSize: 11)),
+                    backgroundColor: AppColors.emerald50,
+                    side: const BorderSide(color: AppColors.emerald200),
+                    onPressed: () {
+                      _hostController.text = AppConstants.emulatorHost;
+                      _portController.text = '8000';
                     },
                   ),
                   ActionChip(
@@ -209,6 +224,7 @@ class _ServerConfigDialogState extends State<ServerConfigDialog> {
                     side: const BorderSide(color: AppColors.emerald200),
                     onPressed: () {
                       _hostController.text = 'localhost';
+                      _portController.text = '8000';
                     },
                   ),
                 ],
