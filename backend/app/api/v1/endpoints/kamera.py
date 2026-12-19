@@ -5,11 +5,15 @@ Configuration, stream management, and non-blocking connectivity testing for CCTV
 from datetime import datetime
 from typing import Optional
 import asyncio
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import os
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
 from loguru import logger
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import allow_admin, allow_admin_guru
 from app.models.models import (
@@ -94,13 +98,14 @@ async def create_kamera(
     Dapat diakses oleh: Admin saja.
     """
     kamera_data = req.model_dump()
-    kamera_data["tipe"] = req.tipe.lower()
-    kamera_data["protokol"] = req.protokol.lower()
-    kamera_data["status"] = StatusKamera.INACTIVE
+    kamera_data["tipe"] = (req.tipe or "ip_camera").lower()
+    kamera_data["protokol"] = (req.protokol or "http").lower()
+    kamera_data["status"] = StatusKamera.ACTIVE if req.is_active else StatusKamera.INACTIVE
 
     kamera = KameraCCTV(**kamera_data)
     db.add(kamera)
-    await db.flush()
+    await db.commit()
+    await db.refresh(kamera)
 
     # Audit log
     admin_id = int(payload["sub"])
@@ -111,9 +116,77 @@ async def create_kamera(
         entity_id=kamera.id,
         detail=f"Admin ID {admin_id} menambahkan kamera: {kamera.nama} di {kamera.lokasi} (URL: {kamera.stream_url})",
     ))
+    await db.commit()
 
     logger.info(f"Kamera created: ID {kamera.id}, Nama: {kamera.nama}, Stream: {kamera.stream_url}")
     return KameraResponse.model_validate(kamera)
+
+
+async def _proxy_cv_lab_mjpeg_response(
+    request: Request,
+    camera_label: str,
+) -> StreamingResponse:
+    """Proxy MJPEG stream from consolidated CV Lab service (port 8765) without opening local webcam."""
+    base_url = os.environ.get("CV_LAB_URL") or getattr(settings, "CV_LAB_URL", "http://127.0.0.1:8765")
+    preview_url = f"{base_url.rstrip('/')}/api/preview.mjpg"
+
+    client = httpx.AsyncClient(timeout=httpx.Timeout(connect=5.0, read=None, write=5.0, pool=5.0))
+    req = client.build_request("GET", preview_url)
+    try:
+        upstream = await client.send(req, stream=True)
+    except Exception as exc:
+        await client.aclose()
+        logger.warning(f"CV Lab MJPEG stream unreachable for {camera_label}: {exc}")
+        raise HTTPException(
+            status_code=503,
+            detail=f"Layanan CV Lab ({base_url}) tidak dapat dihubungi untuk stream kamera.",
+        ) from exc
+
+    if upstream.status_code != 200:
+        err_body = (await upstream.aread()).decode("utf-8", errors="ignore")
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(
+            status_code=upstream.status_code if upstream.status_code in (409, 503) else 503,
+            detail=err_body or "Preview kamera CV Lab belum aktif (tekan Mulai Kamera di dashboard CV Lab).",
+        )
+
+    content_type = upstream.headers.get("content-type", "multipart/x-mixed-replace; boundary=frame")
+
+    async def stream_chunks():
+        try:
+            async for chunk in upstream.aiter_raw():
+                if await request.is_disconnected():
+                    break
+                if chunk:
+                    yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(stream_chunks(), media_type=content_type)
+
+
+@router.get("/live-feed")
+async def get_default_kamera_live_feed(
+    request: Request,
+    skip_frames: int = Query(2, ge=1, le=10, description="Parameter kompatibilitas UI (inferensi dikelola oleh CV Lab)"),
+    conf: float = Query(0.50, ge=0.10, le=0.95, description="Parameter kompatibilitas UI (threshold dikelola oleh CV Lab)"),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Streaming MJPEG default yang diproxy dari CV Lab (port 8765) tanpa bentrok webcam index 0.
+    """
+    result = await db.execute(
+        select(KameraCCTV).where(KameraCCTV.is_active == True).order_by(KameraCCTV.id.asc())
+    )
+    kamera = result.scalars().first()
+    if not kamera:
+        result = await db.execute(select(KameraCCTV).order_by(KameraCCTV.id.asc()))
+        kamera = result.scalars().first()
+
+    cam_label = kamera.nama if kamera else "Default CCTV / Webcam"
+    return await _proxy_cv_lab_mjpeg_response(request, cam_label)
 
 
 @router.get("/{kamera_id}", response_model=KameraResponse)
@@ -167,7 +240,8 @@ async def update_kamera(
         detail=f"Admin ID {admin_id} memperbarui konfigurasi kamera ID {kamera.id}",
     ))
 
-    await db.flush()
+    await db.commit()
+    await db.refresh(kamera)
     return KameraResponse.model_validate(kamera)
 
 
@@ -197,6 +271,7 @@ async def delete_kamera(
     ))
 
     await db.delete(kamera)
+    await db.commit()
     return BaseResponse(message=f"Kamera '{nama}' berhasil dihapus")
 
 
@@ -274,12 +349,32 @@ async def test_kamera(
                 data_json={"kamera_id": kamera.id, "error": msg},
             ))
 
-    await db.flush()
+    await db.commit()
+    await db.refresh(kamera)
     return KameraTestResponse(
         connected=connected,
         message=msg,
         fps=fps if fps and fps > 0 else None,
     )
+
+
+@router.get("/{kamera_id}/live-feed")
+async def get_kamera_live_feed(
+    kamera_id: int,
+    request: Request,
+    skip_frames: int = Query(2, ge=1, le=10, description="Parameter kompatibilitas UI (inferensi dikelola oleh CV Lab)"),
+    conf: float = Query(0.50, ge=0.10, le=0.95, description="Parameter kompatibilitas UI (threshold dikelola oleh CV Lab)"),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Streaming MJPEG proxy dari CV Lab (port 8765) untuk kamera terdaftar.
+    """
+    result = await db.execute(select(KameraCCTV).where(KameraCCTV.id == kamera_id))
+    kamera = result.scalar_one_or_none()
+    if not kamera:
+        raise HTTPException(status_code=404, detail="Kamera tidak ditemukan")
+
+    return await _proxy_cv_lab_mjpeg_response(request, kamera.nama)
 
 
 @router.get("/{kamera_id}/status", response_model=dict)

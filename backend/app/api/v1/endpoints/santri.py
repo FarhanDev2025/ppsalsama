@@ -19,6 +19,7 @@ from app.models.models import (
 from app.schemas.schemas import (
     SantriCreateRequest, SantriUpdateRequest, SantriResponse, BaseResponse,
 )
+from app.services.face_embedding_client import remove_santri_embedding_from_cv_lab
 
 router = APIRouter()
 
@@ -36,7 +37,7 @@ def build_santri_response(s: Santri) -> SantriResponse:
 @router.get("/", response_model=dict)
 async def list_santri(
     page: int = Query(1, ge=1, description="Nomor halaman"),
-    per_page: int = Query(20, ge=1, le=100, description="Jumlah data per halaman"),
+    per_page: int = Query(20, ge=1, le=500, description="Jumlah data per halaman"),
     search: Optional[str] = Query(None, description="Pencarian nama atau NIS"),
     kelas_id: Optional[int] = Query(None, description="Filter berdasarkan ID Kelas"),
     jenjang_id: Optional[int] = Query(None, description="Filter berdasarkan ID Jenjang"),
@@ -72,15 +73,13 @@ async def list_santri(
         else:
             query = query.where(Santri.id == -1)
     elif role in ("wali", "wali_santri"):
-        curr_wali = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalar_one_or_none()
-        if curr_wali and curr_wali.santri_id:
-            child = (await db.execute(select(Santri).where(Santri.id == curr_wali.santri_id))).scalar_one_or_none()
-            if child and child.kelas_id:
-                query = query.where(Santri.kelas_id == child.kelas_id)
-            else:
-                query = query.where(Santri.id == curr_wali.santri_id)
-        else:
+        # Privasi Ketat Wali Santri: HANYA melihat data santri yang merupakan anak asuhnya sendiri
+        wali_records = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalars().all()
+        child_ids = [w.santri_id for w in wali_records if w.santri_id]
+        if not child_ids:
             query = query.where(Santri.id == -1)
+        else:
+            query = query.where(Santri.id.in_(child_ids))
 
     # Search filter
     if search:
@@ -499,5 +498,6 @@ async def delete_santri(
 
     # 7. Commit transaction
     await db.commit()
+    await remove_santri_embedding_from_cv_lab(santri_id)
     logger.info(f"Santri deleted successfully: ID {santri_id}, {santri_nama}")
     return BaseResponse(message=f"Santri '{santri_nama}' (NIS: {nis}) berhasil dihapus")

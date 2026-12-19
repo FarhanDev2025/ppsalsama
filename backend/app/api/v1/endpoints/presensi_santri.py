@@ -24,6 +24,12 @@ from app.schemas.schemas import (
     AbsensiSantriManualRequest, AbsensiSantriUpdateStatusRequest, BaseResponse,
     RecognitionEventResponse,
 )
+from app.api.v1.endpoints.dashboard import (
+    resolve_monitoring_period_bounds,
+    parse_attendance_status,
+    _clean_optional_str,
+    _parse_optional_iso_date,
+)
 
 router = APIRouter()
 
@@ -36,7 +42,7 @@ def build_absensi_response(a: AbsensiSantri) -> AbsensiSantriResponse:
         resp.santri_nis = a.santri.nis
         if a.santri.kelas:
             resp.kelas_nama = a.santri.kelas.nama_kelas
-    if a.kamera:
+    if a.kamera and not resp.lokasi_kamera:
         resp.lokasi_kamera = a.kamera.lokasi
     return resp
 
@@ -45,18 +51,21 @@ def build_absensi_response(a: AbsensiSantri) -> AbsensiSantriResponse:
 @router.get("/riwayat", response_model=dict)
 async def list_presensi_santri(
     page: int = Query(1, ge=1, description="Nomor halaman"),
-    per_page: int = Query(20, ge=1, le=100, description="Jumlah data per halaman"),
+    per_page: int = Query(20, ge=1, le=200, description="Jumlah data per halaman"),
+    period: Optional[str] = Query(None, description="Rentang waktu: today, this_week, this_month, this_year, all"),
     tanggal: Optional[date] = Query(None, description="Filter tanggal spesifik"),
+    date_param: Optional[str] = Query(None, alias="date", description="Alias filter tanggal YYYY-MM-DD"),
     tanggal_mulai: Optional[date] = Query(None, description="Filter rentang tanggal awal"),
     tanggal_selesai: Optional[date] = Query(None, description="Filter rentang tanggal akhir"),
     kelas_id: Optional[int] = Query(None, description="Filter ID Kelas"),
     santri_id: Optional[int] = Query(None, description="Filter ID Santri"),
     status: Optional[str] = Query(None, description="Filter status kehadiran"),
+    search: Optional[str] = Query(None, description="Pencarian nama santri, NIS, atau kelas"),
     payload: dict = Depends(allow_all),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Daftar riwayat presensi santri dengan penyaringan berbasis peran (RBAC):
+    Daftar riwayat presensi santri dengan penyaringan berbasis peran (RBAC) & rentang waktu dinamis:
     - Admin: Seluruh data / seluruh kelas.
     - Guru: HANYA melihat data pada kelas dan jadwal yang benar-benar diajarnya.
     - Santri: Otomatis dibatasi HANYA melihat data kehadiran dirinya sendiri.
@@ -64,9 +73,15 @@ async def list_presensi_santri(
     """
     role = (payload.get("role") or "").lower()
     user_id = int(payload["sub"])
+    period_key, period_label, period_start, period_end = resolve_monitoring_period_bounds(period)
+    effective_tanggal = tanggal or _parse_optional_iso_date(date_param)
+    parsed_status = parse_attendance_status(status)
+    search_clean = _clean_optional_str(search)
 
     query = (
         select(AbsensiSantri)
+        .join(Santri, AbsensiSantri.santri_id == Santri.id)
+        .outerjoin(Kelas, Santri.kelas_id == Kelas.id)
         .options(
             joinedload(AbsensiSantri.santri).joinedload(Santri.kelas),
             joinedload(AbsensiSantri.kamera),
@@ -77,10 +92,10 @@ async def list_presensi_santri(
     if role in ("guru", "dewan_guru"):
         g = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
         if not g:
-            return {"success": True, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
+            return {"success": True, "period": period_key, "period_label": period_label, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
         guru_kelas_ids = (await db.execute(select(Jadwal.kelas_id).where(Jadwal.guru_id == g.id))).scalars().all()
         if not guru_kelas_ids:
-            return {"success": True, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
+            return {"success": True, "period": period_key, "period_label": period_label, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
         
         if kelas_id is not None:
             if kelas_id not in guru_kelas_ids:
@@ -94,6 +109,8 @@ async def list_presensi_santri(
         if not child_ids:
             return {
                 "success": True,
+                "period": period_key,
+                "period_label": period_label,
                 "data": [],
                 "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0},
             }
@@ -107,6 +124,8 @@ async def list_presensi_santri(
         if not santri_obj:
             return {
                 "success": True,
+                "period": period_key,
+                "period_label": period_label,
                 "data": [],
                 "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0},
             }
@@ -114,9 +133,11 @@ async def list_presensi_santri(
     elif role != "admin":
         raise HTTPException(status_code=403, detail="Akses ditolak untuk role ini")
 
-    # Filter tanggal
-    if tanggal:
-        query = query.where(AbsensiSantri.tanggal == tanggal)
+    # Filter rentang waktu & tanggal
+    if period_start is not None and period_end is not None:
+        query = query.where(AbsensiSantri.tanggal >= period_start, AbsensiSantri.tanggal <= period_end)
+    if effective_tanggal:
+        query = query.where(AbsensiSantri.tanggal == effective_tanggal)
     if tanggal_mulai:
         query = query.where(AbsensiSantri.tanggal >= tanggal_mulai)
     if tanggal_selesai:
@@ -126,18 +147,40 @@ async def list_presensi_santri(
     if role == "admin" and kelas_id is not None:
         query = query.where(AbsensiSantri.kelas_id == kelas_id)
     if santri_id is not None:
+        if role in ("wali", "wali_santri") and santri_id not in child_ids:
+            return {
+                "success": True,
+                "period": period_key,
+                "period_label": period_label,
+                "data": [],
+                "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0},
+            }
         query = query.where(AbsensiSantri.santri_id == santri_id)
-    if status:
-        try:
-            query = query.where(AbsensiSantri.status == StatusKehadiran(status.lower()))
-        except ValueError:
-            pass
+    if parsed_status is not None:
+        query = query.where(AbsensiSantri.status == parsed_status)
+    if search_clean:
+        pattern = f"%{search_clean}%"
+        query = query.where(
+            or_(
+                Santri.nama_lengkap.ilike(pattern),
+                Santri.nis.ilike(pattern),
+                Kelas.nama_kelas.ilike(pattern),
+            )
+        )
 
     # Count total
     count_query = select(func.count()).select_from(query.subquery())
     total = (await db.execute(count_query)).scalar() or 0
 
-    query = query.order_by(AbsensiSantri.tanggal.desc(), AbsensiSantri.waktu_masuk.desc()).offset((page - 1) * per_page).limit(per_page)
+    query = (
+        query.order_by(
+            AbsensiSantri.tanggal.desc(),
+            AbsensiSantri.waktu_masuk.desc().nulls_last(),
+            AbsensiSantri.id.desc(),
+        )
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+    )
     result = await db.execute(query)
     items = result.scalars().all()
 
@@ -145,6 +188,10 @@ async def list_presensi_santri(
 
     return {
         "success": True,
+        "period": period_key,
+        "period_label": period_label,
+        "start_date": period_start.isoformat() if period_start else None,
+        "end_date": period_end.isoformat() if period_end else None,
         "data": responses,
         "pagination": {
             "total": total,
@@ -179,11 +226,21 @@ async def record_ai_attendance(
     today = date.today()
     now_dt = datetime.now()
 
-    # 2. Ambil info kamera jika ada
+    # 2. Validasi kamera_id agar tidak memicu ForeignKeyViolationError jika ID berbeda/kosong
+    resolved_kamera_id = None
     lokasi_kamera = req.lokasi_kamera
-    if req.kamera_id and not lokasi_kamera:
+    kamera = None
+    if req.kamera_id is not None:
         kamera = (await db.execute(select(KameraCCTV).where(KameraCCTV.id == req.kamera_id))).scalar_one_or_none()
-        if kamera:
+    if kamera is None:
+        kamera = (
+            await db.execute(
+                select(KameraCCTV).where(KameraCCTV.is_active == True).order_by(KameraCCTV.id.asc())
+            )
+        ).scalars().first()
+    if kamera is not None:
+        resolved_kamera_id = kamera.id
+        if not lokasi_kamera:
             lokasi_kamera = kamera.lokasi
 
     track_id_val = req.track_id or f"TRK-{santri.id}"
@@ -238,7 +295,7 @@ async def record_ai_attendance(
         rec_event = RecognitionEvent(
             santri_id=santri.id,
             track_id=track_id_val,
-            kamera_id=req.kamera_id,
+            kamera_id=resolved_kamera_id,
             confidence_score=req.confidence_score,
             similarity_score=req.similarity_score,
             is_matched=True,
@@ -248,6 +305,7 @@ async def record_ai_attendance(
         )
         db.add(rec_event)
         await db.flush()
+        await db.commit()
 
         return build_absensi_response(existing)
 
@@ -262,7 +320,7 @@ async def record_ai_attendance(
     absensi = AbsensiSantri(
         santri_id=santri.id,
         kelas_id=santri.kelas_id,
-        kamera_id=req.kamera_id,
+        kamera_id=resolved_kamera_id,
         tanggal=today,
         waktu_masuk=now_dt,
         status=attendance_status,
@@ -276,7 +334,7 @@ async def record_ai_attendance(
     rec_event = RecognitionEvent(
         santri_id=santri.id,
         track_id=track_id_val,
-        kamera_id=req.kamera_id,
+        kamera_id=resolved_kamera_id,
         confidence_score=req.confidence_score,
         similarity_score=req.similarity_score,
         is_matched=True,
@@ -325,6 +383,8 @@ async def record_ai_attendance(
     ))
 
     logger.info(f"AI Attendance logged: Santri {santri.nama_lengkap} ({attendance_status.value})")
+
+    await db.commit()
 
     # Reload with joined relations
     reloaded = (
@@ -427,6 +487,8 @@ async def record_manual_attendance(
         entity_id=absensi.id,
         detail=f"User {caller_id} mencatat manual santri {santri.nama_lengkap} status: {target_status.value} ({target_date})",
     ))
+
+    await db.commit()
 
     # Reload
     reloaded = (

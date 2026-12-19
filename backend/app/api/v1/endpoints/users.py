@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_, and_, delete, update
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import allow_admin, get_current_user_id, hash_password, create_access_token
+from app.core.security import allow_admin, allow_all, get_current_user_id, hash_password, create_access_token
+from app.services.face_embedding_client import (
+    extract_arcface_embedding_via_cv_lab,
+    remove_santri_embedding_from_cv_lab,
+    sync_santri_embedding_to_cv_lab,
+)
 from app.models.models import (
     User, Role, UserStatus, AuditLog, Guru, Santri, Wali, JenisKelamin,
     Notifikasi, NotifikasiTipe, FaceEmbedding, AbsensiSantri, AbsensiGuru, Perizinan,
@@ -312,17 +317,20 @@ async def update_my_user(
 
     if req.nama_lengkap is not None and req.nama_lengkap.strip():
         user.nama_lengkap = req.nama_lengkap.strip()
-    if req.email is not None and req.email.strip():
-        new_email = req.email.strip().lower()
-        if new_email != (user.email or "").strip().lower():
-            dup = await db.execute(
-                select(User).where(func.lower(User.email) == new_email, User.id != user_id)
-            )
-            if dup.scalar_one_or_none():
-                raise HTTPException(400, "Email sudah digunakan oleh akun lain")
-            user.email = new_email
+    if req.email is not None:
+        clean_email = req.email.strip().lower()
+        if clean_email:
+            if clean_email != (user.email or "").strip().lower():
+                dup = await db.execute(
+                    select(User).where(func.lower(User.email) == clean_email, User.id != user_id)
+                )
+                if dup.scalar_one_or_none():
+                    raise HTTPException(400, "Email sudah digunakan oleh akun lain")
+                user.email = clean_email
+        else:
+            user.email = None
     if req.no_telepon is not None:
-        user.no_telepon = req.no_telepon.strip()
+        user.no_telepon = req.no_telepon.strip() or None
     if req.foto_profil is not None:
         user.foto_profil = req.foto_profil
     if req.tempat_lahir is not None:
@@ -394,6 +402,163 @@ async def upload_user_photo(
     role = role_result.scalar_one()
 
     return to_user_response(user, role.nama)
+
+
+@router.get("/{user_id}/face-status")
+async def get_user_face_status(
+    user_id: int,
+    payload: dict = Depends(allow_all),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mendapatkan status biometrik wajah pengguna (Santri atau Guru)."""
+    curr_sub = int(payload["sub"])
+    curr_role = payload.get("role", "").lower()
+    if curr_role not in ["admin", "guru"] and curr_sub != user_id:
+        raise HTTPException(403, "Akses ditolak: Anda hanya dapat melihat data biometrik akun Anda sendiri.")
+
+    santri = (await db.execute(select(Santri).where(Santri.user_id == user_id))).scalar_one_or_none()
+    if not santri:
+        santri = (await db.execute(select(Santri).where(Santri.id == user_id))).scalar_one_or_none()
+
+    if santri:
+        emb_res = await db.execute(
+            select(FaceEmbedding).where(FaceEmbedding.santri_id == santri.id, FaceEmbedding.is_active == True)
+        )
+        embeddings = emb_res.scalars().all()
+        return {
+            "user_id": user_id,
+            "santri_id": santri.id,
+            "nama": santri.nama_lengkap,
+            "face_registered": santri.face_registered,
+            "foto": santri.foto,
+            "total_samples": len(embeddings),
+        }
+
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    return {
+        "user_id": user_id,
+        "santri_id": None,
+        "nama": user.nama_lengkap if user else "",
+        "face_registered": bool(user and user.foto_profil),
+        "foto": user.foto_profil if user else None,
+        "total_samples": 1 if (user and user.foto_profil) else 0,
+    }
+
+
+@router.put("/{user_id}/face", response_model=BaseResponse)
+@router.patch("/{user_id}/face", response_model=BaseResponse)
+@router.post("/{user_id}/face", response_model=BaseResponse)
+async def update_user_face(
+    user_id: int,
+    file: UploadFile = File(...),
+    payload: dict = Depends(allow_all),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Memperbarui / retake data wajah pengguna.
+    Menimpa (overwrite) embedding ArcFace dan foto lama di PostgreSQL.
+    """
+    curr_sub = int(payload["sub"])
+    curr_role = payload.get("role", "").lower()
+    if curr_role not in ["admin", "guru"] and curr_sub != user_id:
+        raise HTTPException(403, "Akses ditolak: Anda hanya dapat memperbarui data wajah milik sendiri.")
+
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(404, "User tidak ditemukan")
+
+    santri = (await db.execute(select(Santri).where(Santri.user_id == user_id))).scalar_one_or_none()
+    if not santri:
+        santri = (await db.execute(select(Santri).where(Santri.id == user_id))).scalar_one_or_none()
+
+    contents = await file.read()
+    if len(contents) > settings.MAX_UPLOAD_SIZE:
+        raise HTTPException(400, "Ukuran file terlalu besar (maks 10MB)")
+
+    if santri:
+        face_dir = os.path.join(settings.UPLOAD_DIR, "faces", str(santri.id))
+        os.makedirs(face_dir, exist_ok=True)
+
+        existing = (await db.execute(select(FaceEmbedding).where(FaceEmbedding.santri_id == santri.id))).scalars().all()
+        for old in existing:
+            if old.foto_path:
+                fp = os.path.join(face_dir, os.path.basename(old.foto_path))
+                if os.path.exists(fp):
+                    try:
+                        os.remove(fp)
+                    except Exception:
+                        pass
+
+        await db.execute(delete(FaceEmbedding).where(FaceEmbedding.santri_id == santri.id))
+        await db.flush()
+
+        ts = int(datetime.now().timestamp())
+        fname = f"face_0_{ts}.jpg"
+        fpath = os.path.join(face_dir, fname)
+        rel_foto = f"/uploads/faces/{santri.id}/{fname}"
+        with open(fpath, "wb") as f:
+            f.write(contents)
+
+        embedding_bytes, quality_score = await extract_arcface_embedding_via_cv_lab(
+            contents,
+            filename=fname,
+            content_type=file.content_type,
+        )
+        if quality_score is None:
+            quality_score = 0.95
+
+        if embedding_bytes is not None:
+            fe = FaceEmbedding(
+                santri_id=santri.id,
+                embedding=embedding_bytes,
+                foto_path=rel_foto,
+                sample_index=0,
+                quality_score=quality_score,
+            )
+            db.add(fe)
+
+        santri.face_registered = True
+        santri.foto = rel_foto
+        db.add(santri)
+        user.foto_profil = rel_foto
+        db.add(user)
+
+        db.add(AuditLog(
+            user_id=curr_sub,
+            action="face_enrollment_overwrite",
+            entity_type="santri",
+            entity_id=santri.id,
+            detail=f"Retake wajah (overwrite) berhasil untuk {santri.nama_lengkap}",
+        ))
+        await db.commit()
+        await db.refresh(santri)
+        if embedding_bytes is not None:
+            await sync_santri_embedding_to_cv_lab(
+                santri.id,
+                embedding_bytes,
+                nama_lengkap=santri.nama_lengkap,
+                nis=santri.nis,
+            )
+        return BaseResponse(message=f"Data biometrik wajah {santri.nama_lengkap} berhasil diperbarui (overwritten)!")
+    else:
+        pdir = os.path.join(settings.UPLOAD_DIR, "profiles")
+        os.makedirs(pdir, exist_ok=True)
+        ts = int(datetime.now().timestamp())
+        fname = f"user_{user_id}_{ts}.jpg"
+        fpath = os.path.join(pdir, fname)
+        rel_foto = f"/uploads/profiles/{fname}"
+        with open(fpath, "wb") as f:
+            f.write(contents)
+        user.foto_profil = rel_foto
+        db.add(user)
+
+        guru = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
+        if guru:
+            guru.foto = rel_foto
+            db.add(guru)
+
+        await db.commit()
+        return BaseResponse(message="Foto profil dan data wajah pengguna berhasil diperbarui!")
 
 
 @router.get("/pending", response_model=UserListResponse)
@@ -597,13 +762,16 @@ async def delete_user(
     if int(payload["sub"]) == user_id:
         raise HTTPException(400, "Tidak dapat menghapus akun sendiri")
 
-    # 1. Nullify AuditLog references for this user to avoid FK violation
+    username = user.username
+
+    # 1. Nullify/clean User-level references to prevent FK violation on users.id
     await db.execute(update(AuditLog).where(AuditLog.user_id == user_id).values(user_id=None))
-
-    # 2. Clean up Notifikasi for this user
     await db.execute(delete(Notifikasi).where(Notifikasi.user_id == user_id))
+    await db.execute(update(Perizinan).where(Perizinan.approved_by == user_id).values(approved_by=None))
+    await db.execute(delete(Perizinan).where(Perizinan.user_id == user_id))
+    await db.execute(update(PrestasiPoin).where(PrestasiPoin.created_by == user_id).values(created_by=None))
 
-    # 3. Clean up linked Santri and child entities if any
+    # 2. Clean up linked Santri and child entities if any
     santri = (await db.execute(select(Santri).where(Santri.user_id == user_id))).scalar_one_or_none()
     if santri:
         await db.execute(delete(FaceEmbedding).where(FaceEmbedding.santri_id == santri.id))
@@ -613,32 +781,42 @@ async def delete_user(
         await db.execute(delete(NilaiSantri).where(NilaiSantri.santri_id == santri.id))
         await db.execute(delete(RecognitionEvent).where(RecognitionEvent.santri_id == santri.id))
         await db.execute(delete(Wali).where(Wali.santri_id == santri.id))
+        await db.flush()
         await db.delete(santri)
+        await db.flush()
 
-    # 4. Clean up linked Guru if any
+    # 3. Clean up linked Guru if any
     guru = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
     if guru:
         await db.execute(delete(Jadwal).where(Jadwal.guru_id == guru.id))
         await db.execute(delete(AbsensiGuru).where(AbsensiGuru.guru_id == guru.id))
         await db.execute(delete(Perizinan).where(Perizinan.guru_id == guru.id))
         await db.execute(update(NilaiSantri).where(NilaiSantri.guru_id == guru.id).values(guru_id=None))
-        await db.execute(update(PrestasiPoin).where(PrestasiPoin.guru_id == guru.id).values(guru_id=None))
+        await db.flush()
         await db.delete(guru)
+        await db.flush()
 
-    # 5. Clean up linked Wali if any
+    # 4. Clean up linked Wali if any
     wali = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalar_one_or_none()
     if wali:
         await db.delete(wali)
+        await db.flush()
+
+    db.expire(user)
+    await db.delete(user)
+    await db.flush()
 
     db.add(AuditLog(
         user_id=int(payload["sub"]), action="delete_user",
-        entity_type="user", entity_id=user.id,
-        detail=f"Admin deleted user {user.username}",
+        entity_type="user", entity_id=user_id,
+        detail=f"Admin deleted user {username}",
     ))
 
-    await db.delete(user)
+    deleted_santri_id = santri.id if santri else None
     await db.commit()
-    return BaseResponse(message=f"User {user.username} berhasil dihapus")
+    if deleted_santri_id is not None:
+        await remove_santri_embedding_from_cv_lab(deleted_santri_id)
+    return BaseResponse(message=f"User {username} berhasil dihapus")
 
 
 class TambahAdminRequest(BaseModel):

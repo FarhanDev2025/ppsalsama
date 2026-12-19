@@ -36,8 +36,16 @@ class Settings(BaseSettings):
         "http://127.0.0.1:8000",
         "http://localhost:8080",
         "http://127.0.0.1:8080",
+        "http://10.10.3.226:5173",
+        "http://10.10.3.226:8000",
         "http://10.10.1.72:5173",
         "http://10.10.1.72:8000",
+        "http://192.168.0.114:5173",
+        "http://192.168.0.114:8000",
+        "http://10.79.42.57:5173",
+        "http://10.79.42.57:8000",
+        "http://10.40.58.57:5173",
+        "http://10.40.58.57:8000",
         "*",
     ]
     
@@ -61,8 +69,9 @@ class Settings(BaseSettings):
     # --- Timezone ---
     TIMEZONE: str = "Asia/Jakarta"
     
-    # --- AI Engine ---
-    AI_ENGINE_URL: str = "http://localhost:8001"
+    # --- AI Engine / CV Lab ---
+    AI_ENGINE_URL: str = "http://127.0.0.1:8765"
+    CV_LAB_URL: str = "http://127.0.0.1:8765"
     
     # --- File Upload ---
     UPLOAD_DIR: str = "uploads"
