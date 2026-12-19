@@ -1,6 +1,7 @@
 // lib/presentation/auth/login_page.dart
 // Halaman Login Pesantren AI dengan multi-kriteria login berbasis peran (Admin, Dewan Guru, Santri, Wali Santri)
 
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -114,10 +115,10 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
     if (!_formKey.currentState!.validate()) return;
 
     final authProvider = context.read<AuthProvider>();
+    // Login dinamis: Mendukung username, email (Gmail), NIS santri, atau NIP guru
     final success = await authProvider.login(
       _userController.text.trim(),
       _passController.text,
-      role: _selectedRole.name,
     );
 
     if (!mounted) return;
@@ -147,8 +148,23 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
         }
       }
     } else {
-      final errorMsg = authProvider.errorMessage ?? 'Login gagal. Periksa kembali kredensial Anda.';
-      if (errorMsg.contains('persetujuan') || errorMsg.contains('Pendaftaran berhasil')) {
+      final rawError = authProvider.errorMessage ?? 'Login gagal. Periksa kembali kredensial Anda.';
+      final isWrongCreds = rawError.contains('401') ||
+          rawError.toLowerCase().contains('salah') ||
+          rawError.toLowerCase().contains('tidak ditemukan') ||
+          rawError.toLowerCase().contains('unauthorized');
+      final isConnError = rawError.toLowerCase().contains('terhubung') ||
+          rawError.toLowerCase().contains('timeout') ||
+          rawError.toLowerCase().contains('jaringan') ||
+          rawError.toLowerCase().contains('socket');
+
+      final displayMsg = isWrongCreds
+          ? 'Email/Password salah. Silakan periksa kembali.'
+          : (isConnError
+              ? 'Tidak dapat terhubung ke server backend (${DioClient().currentHost}:8000). Pastikan HP dan laptop di Wi-Fi yang sama.'
+              : rawError);
+
+      if (rawError.contains('persetujuan') || rawError.contains('Pendaftaran berhasil')) {
         showDialog(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -186,7 +202,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    errorMsg,
+                    displayMsg,
                     style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                   ),
                 ),
@@ -604,11 +620,7 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
-                                    (authProvider.errorMessage!.contains('bukan') ||
-                                            authProvider.errorMessage!.contains('ditolak') ||
-                                            authProvider.errorMessage!.contains('persetujuan'))
-                                        ? authProvider.errorMessage!
-                                        : 'Email/Username atau Kata Sandi salah',
+                                    authProvider.errorMessage!,
                                     style: const TextStyle(
                                       fontSize: 12,
                                       color: Color(0xFFB91C1C),
@@ -638,17 +650,26 @@ class _LoginPageState extends State<LoginPage> with SingleTickerProviderStateMix
                               ),
                               elevation: 2,
                             ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Text(
-                                  'Masuk sebagai ${currentConfig.title}',
-                                  style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                                ),
-                                const SizedBox(width: 8),
-                                const Icon(Icons.arrow_forward, size: 18),
-                              ],
-                            ),
+                            child: authProvider.isLoading
+                                ? const SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: CircularProgressIndicator(
+                                      color: Colors.white,
+                                      strokeWidth: 2.5,
+                                    ),
+                                  )
+                                : Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        'Masuk sebagai ${currentConfig.title}',
+                                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      const Icon(Icons.arrow_forward, size: 18),
+                                    ],
+                                  ),
                           ),
                         ),
 
@@ -948,14 +969,34 @@ class _ForgotPasswordSheetState extends State<ForgotPasswordSheet> {
   String? _successMessage;
   bool _obscureNew = true;
   bool _obscureConfirm = true;
+  Timer? _cooldownTimer;
+  int _resendCooldown = 0;
 
   @override
   void dispose() {
+    _cooldownTimer?.cancel();
     _emailController.dispose();
     _otpController.dispose();
     _newPassController.dispose();
     _confirmPassController.dispose();
     super.dispose();
+  }
+
+  void _startCooldown([int seconds = 60]) {
+    _cooldownTimer?.cancel();
+    setState(() => _resendCooldown = seconds);
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_resendCooldown <= 1) {
+        timer.cancel();
+        setState(() => _resendCooldown = 0);
+      } else {
+        setState(() => _resendCooldown -= 1);
+      }
+    });
   }
 
   Future<void> _handleSendOtp() async {
@@ -978,8 +1019,9 @@ class _ForgotPasswordSheetState extends State<ForgotPasswordSheet> {
         setState(() {
           _step = 2;
           _isLoading = false;
-          _successMessage = 'Kode OTP 6-digit berhasil dikirim via Gmail SMTP (berlaku 5 menit).';
+          _successMessage = 'Kode OTP 6-digit berhasil dikirim ke $email via Gmail SMTP (berlaku 5 menit).';
         });
+        _startCooldown(60);
       }
     } catch (e) {
       if (mounted) {
@@ -1294,16 +1336,37 @@ class _ForgotPasswordSheetState extends State<ForgotPasswordSheet> {
                 ),
               ),
               const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
                 children: [
                   TextButton(
-                    onPressed: () => setState(() => _step = 1),
+                    onPressed: _isLoading
+                        ? null
+                        : () {
+                            _cooldownTimer?.cancel();
+                            _otpController.clear();
+                            setState(() {
+                              _step = 1;
+                              _resendCooldown = 0;
+                              _errorMessage = null;
+                              _successMessage = null;
+                            });
+                          },
                     child: const Text('← Ubah Email', style: TextStyle(fontSize: 12, color: AppColors.textSec)),
                   ),
                   TextButton(
-                    onPressed: _isLoading ? null : _handleSendOtp,
-                    child: const Text('Kirim Ulang OTP', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.emerald700)),
+                    onPressed: (_isLoading || _resendCooldown > 0) ? null : _handleSendOtp,
+                    child: Text(
+                      _resendCooldown > 0 ? 'Kirim Ulang (${_resendCooldown}d)' : 'Kirim Ulang OTP',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: (_isLoading || _resendCooldown > 0) ? AppColors.textSec : AppColors.emerald700,
+                      ),
+                    ),
                   ),
                 ],
               ),

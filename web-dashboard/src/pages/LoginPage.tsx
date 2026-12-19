@@ -1,14 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Lock,
   Eye,
   EyeOff,
-  Shield,
   GraduationCap,
   Users,
   BookOpen,
   Mail,
-  Phone,
   User,
   ShieldAlert,
   CheckCircle,
@@ -22,89 +20,12 @@ import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import type { User as UserProfile } from '../types';
 
-type RoleKey = 'admin' | 'guru' | 'santri' | 'wali';
-
-interface RoleConfig {
-  key: RoleKey;
-  label: string;
-  badgeLabel: string;
-  buttonLabel: string;
-  submitButtonText: string;
-  inputLabel: string;
-  inputBadge: string;
-  placeholder: string;
-  defaultIdentifier: string;
-  defaultPassword: string;
-  buttonIcon: React.ComponentType<{ size?: number; color?: string; className?: string }>;
-  inputIcon: React.ComponentType<{ size?: number; color?: string; className?: string }>;
-}
-
-const ROLES: RoleConfig[] = [
-  {
-    key: 'admin',
-    label: 'Admin',
-    badgeLabel: 'Administrator',
-    buttonLabel: 'Admin',
-    submitButtonText: 'Masuk sebagai Admin',
-    inputLabel: 'Email / Username / ID',
-    inputBadge: 'Email / Username / ID',
-    placeholder: 'Email / Username / ID',
-    defaultIdentifier: '',
-    defaultPassword: '',
-    buttonIcon: Shield,
-    inputIcon: Mail,
-  },
-  {
-    key: 'guru',
-    label: 'Dewan Guru',
-    badgeLabel: 'Tenaga Pengajar',
-    buttonLabel: 'Dewan Guru',
-    submitButtonText: 'Masuk sebagai Dewan Guru',
-    inputLabel: 'Email / Username / ID',
-    inputBadge: 'Email / Username / ID',
-    placeholder: 'Email / Username / ID',
-    defaultIdentifier: '',
-    defaultPassword: '',
-    buttonIcon: GraduationCap,
-    inputIcon: Phone,
-  },
-  {
-    key: 'santri',
-    label: 'Santri',
-    badgeLabel: 'Santriwan / Wati',
-    buttonLabel: 'Santri',
-    submitButtonText: 'Masuk sebagai Santri',
-    inputLabel: 'Email / Username / ID',
-    inputBadge: 'Email / Username / ID',
-    placeholder: 'Email / Username / ID',
-    defaultIdentifier: '',
-    defaultPassword: '',
-    buttonIcon: User,
-    inputIcon: BookOpen,
-  },
-  {
-    key: 'wali',
-    label: 'Wali Santri',
-    badgeLabel: 'Orang Tua / Wali',
-    buttonLabel: 'Wali Santri',
-    submitButtonText: 'Masuk sebagai Wali Santri',
-    inputLabel: 'Email / Username',
-    inputBadge: 'Email / Username',
-    placeholder: 'Email / Username',
-    defaultIdentifier: '',
-    defaultPassword: '',
-    buttonIcon: Users,
-    inputIcon: Phone,
-  },
-];
-
 interface LoginPageProps {
   onLoginSuccess?: (user: UserProfile) => void;
 }
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const { login } = useAuth();
-  const [selectedRole, setSelectedRole] = useState<RoleKey>('admin');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -147,17 +68,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotSuccessMsg, setForgotSuccessMsg] = useState<string | null>(null);
   const [forgotErrorMsg, setForgotErrorMsg] = useState<string | null>(null);
+  const [otpCooldown, setOtpCooldown] = useState<number>(0);
 
-  const activeRole = ROLES.find((r) => r.key === selectedRole) || ROLES[0];
-  const InputIconComponent = activeRole.inputIcon;
-
-  const handleRoleSelect = (role: RoleConfig) => {
-    setSelectedRole(role.key);
-    setIdentifier('');
-    setPassword('');
-    setErrorMsg(null);
-    setToast({ show: false, message: '', type: 'error' });
-  };
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = setTimeout(() => setOtpCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(timer);
+  }, [otpCooldown]);
 
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -262,11 +179,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     try {
       const res = await api.post<{ message: string }>('/auth/forgot-password', { email: forgotEmail.trim() });
       setForgotStep(2);
-      const successText = res.message || 'Kode OTP telah dikirim';
+      setOtpCooldown(60);
+      const successText = res.message || 'Kode OTP 6 digit telah dikirim ke Gmail Anda.';
       setForgotSuccessMsg(successText);
       setToast({
         show: true,
-        message: 'Kode OTP telah dikirim ke email Anda. Silakan periksa kotak masuk atau spam.',
+        message: successText,
         type: 'success',
       });
     } catch (err: any) {
@@ -329,13 +247,18 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
         otp: forgotOtp.trim(),
         new_password: forgotNewPass,
       });
-      alert('Kata sandi Anda berhasil diperbarui! Silakan masuk dengan kata sandi baru Anda.');
       setShowForgotModal(false);
       setForgotStep(1);
       setForgotEmail('');
       setForgotOtp('');
       setForgotNewPass('');
       setForgotConfirmPass('');
+      setOtpCooldown(0);
+      setToast({
+        show: true,
+        message: 'Kata sandi Anda berhasil diperbarui! Silakan masuk dengan kata sandi baru Anda.',
+        type: 'success',
+      });
     } catch (err: any) {
       setForgotErrorMsg(err.message || 'Gagal mereset kata sandi.');
     } finally {
@@ -357,7 +280,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
     setLoading(true);
 
     try {
-      const loggedUser = await login(identifier.trim(), password, selectedRole);
+      const loggedUser = await login(identifier.trim(), password);
       setToast({
         show: true,
         message: 'Login berhasil! Mengalihkan ke dashboard...',
@@ -370,7 +293,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
       console.error('Login submit error:', err);
       const rawMsg = err.message || '';
       let msg = 'Email/Username atau Kata Sandi salah';
-      if (rawMsg.includes('bukan') || rawMsg.includes('persetujuan') || rawMsg.includes('ditolak')) {
+      if (
+        rawMsg.includes('bukan') ||
+        rawMsg.includes('persetujuan') ||
+        rawMsg.includes('ditolak') ||
+        rawMsg.includes('terhubung') ||
+        rawMsg.includes('server') ||
+        rawMsg.includes('dinonaktifkan')
+      ) {
         msg = rawMsg;
       } else {
         msg = 'Email/Username atau Kata Sandi salah';
@@ -968,70 +898,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
               fontWeight: 800,
               color: '#0F172A',
               letterSpacing: '-0.02em',
-              marginBottom: '20px',
+              marginBottom: '8px',
             }}
           >
             Selamat Datang
           </h2>
-
-          {/* Role Selection Header */}
-          <div
+          <p
             style={{
-              fontSize: '0.72rem',
-              fontWeight: 700,
+              fontSize: '0.88rem',
               color: '#64748B',
-              letterSpacing: '0.06em',
-              textTransform: 'uppercase',
-              marginBottom: '10px',
+              marginBottom: '24px',
             }}
           >
-            PILIH PERAN MASUK (ROLE):
-          </div>
-
-          {/* 4 Role Selector Buttons (2x2 Grid) */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              gap: '10px',
-              marginBottom: '22px',
-            }}
-          >
-            {ROLES.map((r) => {
-              const isSelected = selectedRole === r.key;
-              const IconComp = r.buttonIcon;
-
-              return (
-                <button
-                  key={r.key}
-                  type="button"
-                  onClick={() => handleRoleSelect(r)}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '8px',
-                    padding: '11px 12px',
-                    borderRadius: '12px',
-                    border: isSelected ? '1.5px solid #0B3B24' : '1px solid #E2E8F0',
-                    backgroundColor: isSelected ? '#EBF2EC' : '#FFFFFF',
-                    color: isSelected ? '#0B3B24' : '#64748B',
-                    fontWeight: isSelected ? 700 : 500,
-                    fontSize: '0.86rem',
-                    cursor: 'pointer',
-                    transition: 'all 0.18s ease-in-out',
-                    boxShadow: isSelected ? '0 2px 8px rgba(11, 59, 36, 0.12)' : 'none',
-                  }}
-                >
-                  <IconComp
-                    size={16}
-                    color={isSelected ? '#0B3B24' : '#94A3B8'}
-                  />
-                  <span>{r.buttonLabel}</span>
-                </button>
-              );
-            })}
-          </div>
+            Silakan masukkan kredensial akun Anda untuk masuk ke sistem.
+          </p>
 
           {/* Error Message Alert */}
           {errorMsg && (
@@ -1056,7 +936,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
 
           {/* Form */}
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            {/* Input 1: Dynamic Identifier */}
+            {/* Input 1: Identifier */}
             <div>
               <div
                 style={{
@@ -1073,7 +953,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     color: '#1E293B',
                   }}
                 >
-                  {activeRole.inputLabel}
+                  Email / Username / ID
                 </label>
                 <span
                   style={{
@@ -1086,7 +966,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     border: '1px solid #C5E0CC',
                   }}
                 >
-                  {activeRole.inputBadge}
+                  Kredensial Akun
                 </span>
               </div>
 
@@ -1107,13 +987,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     pointerEvents: 'none',
                   }}
                 >
-                  <InputIconComponent size={18} />
+                  <User size={18} />
                 </div>
                 <input
                   type="text"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder={activeRole.placeholder}
+                  placeholder="Email / Username / ID"
                   required
                   style={{
                     width: '100%',
@@ -1261,7 +1141,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 e.currentTarget.style.borderColor = 'rgba(212, 175, 55, 0.40)';
               }}
             >
-              <span>{loading ? 'Memverifikasi Kredensial...' : `${activeRole.submitButtonText} →`}</span>
+              <span>{loading ? 'Memverifikasi Kredensial...' : 'Masuk →'}</span>
             </button>
 
             {/* Warning message di bawah form login */}
@@ -1851,20 +1731,34 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                     onChange={(e) => setForgotOtp(e.target.value.replace(/[^0-9]/g, ''))}
                     style={{ width: '100%', padding: '12px', borderRadius: '10px', border: '2px solid #0B3B24', fontSize: '1.4rem', fontWeight: 800, textAlign: 'center', letterSpacing: '8px', color: '#0B3B24', backgroundColor: '#f0fdf4' }}
                   />
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', flexWrap: 'wrap', gap: '8px' }}>
                     <button
                       type="button"
-                      onClick={() => setForgotStep(1)}
+                      onClick={() => {
+                        setForgotStep(1);
+                        setForgotOtp('');
+                        setForgotErrorMsg(null);
+                        setForgotSuccessMsg(null);
+                      }}
                       style={{ background: 'none', border: 'none', color: '#64748b', fontSize: '0.78rem', cursor: 'pointer', padding: 0 }}
                     >
                       ← Ganti Email
                     </button>
                     <button
                       type="button"
-                      onClick={handleForgotRequestOtp}
-                      style={{ background: 'none', border: 'none', color: '#0B3B24', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', padding: 0 }}
+                      disabled={forgotLoading || otpCooldown > 0}
+                      onClick={() => handleForgotRequestOtp()}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: forgotLoading || otpCooldown > 0 ? '#94a3b8' : '#0B3B24',
+                        fontSize: '0.78rem',
+                        fontWeight: 600,
+                        cursor: forgotLoading || otpCooldown > 0 ? 'not-allowed' : 'pointer',
+                        padding: 0,
+                      }}
                     >
-                      Kirim Ulang OTP
+                      {otpCooldown > 0 ? `Kirim Ulang (${otpCooldown}d)` : 'Kirim Ulang OTP'}
                     </button>
                   </div>
                 </div>

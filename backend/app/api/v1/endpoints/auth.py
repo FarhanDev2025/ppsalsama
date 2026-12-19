@@ -4,6 +4,7 @@ Register, Login, Logout, Refresh Token, OTP, Reset Password.
 """
 import os
 import random
+import secrets
 import string
 import re
 from datetime import datetime, timezone, timedelta
@@ -28,14 +29,103 @@ from app.schemas.schemas import (
     RefreshTokenRequest, ChangePasswordRequest, ResetPasswordRequest,
     VerifyOTPRequest, VerifyOTPOnlyRequest, UserUpdateRequest, BaseResponse,
 )
-from app.services.email_service import send_otp_email
+from app.services.email_service import (
+    SmtpConfigurationError,
+    SmtpDeliveryError,
+    send_otp_email,
+)
 
 router = APIRouter()
 
+# In-memory tracking untuk batas percobaan salah OTP (5x) & fallback cooldown
+_OTP_FAILED_ATTEMPTS: dict[int, int] = {}
+_OTP_LAST_SENT_AT: dict[int, datetime] = {}
+
 
 def generate_otp(length: int = 6) -> str:
-    """Generate numeric OTP."""
-    return "".join(random.choices(string.digits, k=length))
+    """Generate cryptographically secure numeric OTP using secrets.randbelow."""
+    return "".join(str(secrets.randbelow(10)) for _ in range(length))
+
+
+async def _find_user_for_otp(identifier: str, db: AsyncSession) -> User | None:
+    clean_email = (identifier or "").strip().lower()
+    if not clean_email:
+        return None
+
+    result = await db.execute(
+        select(User).where(
+            or_(
+                func.lower(User.email) == clean_email,
+                func.lower(User.username) == clean_email,
+            )
+        )
+    )
+    user = result.scalar_one_or_none()
+
+    if not user:
+        santri_obj = (
+            await db.execute(select(Santri).where(func.lower(Santri.nis) == clean_email))
+        ).scalar_one_or_none()
+        if santri_obj and santri_obj.user_id:
+            user = (await db.execute(select(User).where(User.id == santri_obj.user_id))).scalar_one_or_none()
+
+    if not user:
+        guru_obj = (
+            await db.execute(
+                select(Guru).where(or_(func.lower(Guru.nip) == clean_email, Guru.no_telepon == clean_email))
+            )
+        ).scalar_one_or_none()
+        if guru_obj and guru_obj.user_id:
+            user = (await db.execute(select(User).where(User.id == guru_obj.user_id))).scalar_one_or_none()
+
+    if not user:
+        wali_obj = (
+            await db.execute(select(Wali).where(Wali.no_telepon == clean_email))
+        ).scalar_one_or_none()
+        if wali_obj and wali_obj.user_id:
+            user = (await db.execute(select(User).where(User.id == wali_obj.user_id))).scalar_one_or_none()
+
+    return user
+
+
+async def _verify_user_otp(user: User, otp_input: str, db: AsyncSession) -> None:
+    """Validate OTP existence, expiration, and failed attempt limit."""
+    if not user.otp_code or not user.otp_expires_at:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tidak ada kode OTP aktif. Silakan minta kode OTP terlebih dahulu.",
+        )
+
+    now = datetime.now()
+    if user.otp_expires_at < now:
+        user.otp_code = None
+        user.otp_expires_at = None
+        _OTP_FAILED_ATTEMPTS.pop(user.id, None)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Kode OTP sudah kedaluwarsa (lebih dari {settings.OTP_EXPIRE_MINUTES} menit). Silakan minta kode baru.",
+        )
+
+    clean_otp = (otp_input or "").strip()
+    if not clean_otp or not secrets.compare_digest(user.otp_code.strip(), clean_otp):
+        attempts = _OTP_FAILED_ATTEMPTS.get(user.id, 0) + 1
+        _OTP_FAILED_ATTEMPTS[user.id] = attempts
+        max_attempts = settings.OTP_MAX_FAILED_ATTEMPTS
+        if attempts >= max_attempts:
+            user.otp_code = None
+            user.otp_expires_at = None
+            _OTP_FAILED_ATTEMPTS.pop(user.id, None)
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Terlalu banyak percobaan kode OTP salah. Kode OTP telah dibatalkan, silakan minta kode baru.",
+            )
+        remaining_attempts = max_attempts - attempts
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Kode OTP salah (sisa percobaan: {remaining_attempts}). Harap periksa kembali email Gmail Anda.",
+        )
 
 
 @router.post("/register", response_model=BaseResponse, status_code=201)
@@ -217,11 +307,13 @@ async def login(
         or req.email
         or req.identifier
         or req.username_or_email
+        or req.phone
+        or req.no_telepon
         or ""
     ).strip()
 
     candidates = set()
-    for val in (raw_ident, req.login_identifier, req.username, req.email, req.identifier, req.username_or_email):
+    for val in (raw_ident, req.login_identifier, req.username, req.email, req.identifier, req.username_or_email, req.phone, req.no_telepon):
         if val and str(val).strip():
             candidates.add(str(val).strip())
 
@@ -233,7 +325,7 @@ async def login(
 
     target_role = req.role.strip().lower() if req.role else None
 
-    # 2. TAHAP A & B: Cari user berdasarkan input username / email / id
+    # 2. TAHAP A & B: Cari user berdasarkan input username / email / id / NIS / NIP
     conditions = []
     for c in candidates:
         c_clean = c.strip()
@@ -241,6 +333,7 @@ async def login(
         conditions.append(func.lower(func.trim(User.email)) == c_lower)
         conditions.append(func.lower(func.trim(User.username)) == c_lower)
         conditions.append(func.lower(func.trim(User.identitas_id)) == c_lower)
+        conditions.append(func.lower(func.trim(User.no_telepon)) == c_lower)
         conditions.append(func.lower(func.trim(Santri.nis)) == c_lower)
         conditions.append(func.lower(func.trim(Guru.nip)) == c_lower)
         if c_clean.isdigit() and len(c_clean) < 10:
@@ -273,43 +366,53 @@ async def login(
     role_result = await db.execute(select(Role).where(Role.id == user.role_id))
     role = role_result.scalar_one()
 
-    # Role enforcement if requested by client (Admin bebas login)
-    if req.role and role.nama.lower() != "admin":
-        user_role = role.nama.lower()
-        if target_role == "admin" and user_role != "admin":
-            raise HTTPException(403, f"Akun ini terdaftar sebagai {role.nama}, bukan Administrator Pondok.")
-        elif target_role in ("guru", "dewan_guru") and user_role != "guru":
-            raise HTTPException(403, f"Akun ini terdaftar sebagai {role.nama}, bukan Dewan Guru.")
-        elif target_role == "santri" and user_role not in ("santri", "santri_putra", "santri_putri"):
-            raise HTTPException(403, f"Akun ini terdaftar sebagai {role.nama}, bukan Santri.")
-        elif target_role in ("wali", "wali_santri") and user_role not in ("wali", "wali_santri"):
-            raise HTTPException(403, f"Akun ini terdaftar sebagai {role.nama}, bukan Wali Santri.")
+    user_role = role.nama.lower()
+    is_admin = user_role == "admin"
 
-    # Pengguna baru mutlak tidak bisa login sebelum statusnya is_approved = true
-    if not user.is_approved or user.status != UserStatus.ACTIVE:
-        if user.status == UserStatus.REJECTED:
+    # Role matching: izinkan login dan gunakan peran aktual pengguna
+    if target_role:
+        logger.info(f"[Auth Login] Target role: '{target_role}', User actual role: '{role.nama}'")
+
+    # Status checking
+    status_str = user.status.value if hasattr(user.status, "value") else str(user.status)
+    is_active_status = status_str.lower() in ("active", "userstatus.active")
+
+    # Pengguna baru pending persetujuan / ditolak
+    if not is_admin:
+        if status_str.lower() in ("rejected", "userstatus.rejected"):
             raise HTTPException(
                 status_code=403,
                 detail="Pendaftaran akun Anda ditolak oleh Admin Pondok. Silakan hubungi pengurus pesantren.",
             )
-        raise HTTPException(
-            status_code=403,
-            detail="Pendaftaran berhasil. Silakan tunggu persetujuan dari Admin Pondok.",
-        )
+        if status_str.lower() in ("suspended", "userstatus.suspended"):
+            raise HTTPException(
+                status_code=403,
+                detail="Akun Anda sedang dinonaktifkan. Silakan hubungi admin pesantren.",
+            )
+        if not is_active_status and (not user.is_approved or status_str.lower() in ("pending", "userstatus.pending")):
+            raise HTTPException(
+                status_code=403,
+                detail="Pendaftaran berhasil. Silakan tunggu persetujuan dari Admin Pondok.",
+            )
 
     # Create tokens
     token_data = {"sub": str(user.id), "role": role.nama, "username": user.username}
     access_token = create_access_token(token_data)
     refresh_token = create_refresh_token(token_data)
 
-    # Update last login
+    # Update last login & commit
     user.last_login = datetime.now()
-
-    # Audit log
     db.add(AuditLog(
         user_id=user.id, action="LOGIN", entity_type="user", entity_id=user.id,
         detail=f"User {user.username} (role: {role.nama}) logged in successfully",
     ))
+    try:
+        await db.commit()
+    except Exception as e:
+        logger.warning(f"Failed to commit login timestamp/audit log: {e}")
+
+    is_approved_val = True if (is_admin or is_active_status) else bool(getattr(user, "is_approved", False))
+    jk_val = user.jenis_kelamin.value if (user.jenis_kelamin and hasattr(user.jenis_kelamin, "value")) else (str(user.jenis_kelamin) if user.jenis_kelamin else None)
 
     return TokenResponse(
         access_token=access_token,
@@ -322,15 +425,18 @@ async def login(
             email=user.email,
             nama_lengkap=user.nama_lengkap,
             no_telepon=user.no_telepon,
-            nomor_hp_wali=user.nomor_hp_wali,
-            tanggal_lahir=user.tanggal_lahir,
-            identitas_id=user.identitas_id,
-            is_approved=user.is_approved,
+            nomor_hp_wali=getattr(user, "nomor_hp_wali", None),
+            tanggal_lahir=getattr(user, "tanggal_lahir", None),
+            tempat_lahir=getattr(user, "tempat_lahir", None),
+            alamat=getattr(user, "alamat", None),
+            jenis_kelamin=jk_val,
+            identitas_id=getattr(user, "identitas_id", None),
+            is_approved=is_approved_val,
             role_id=user.role_id,
             role_nama=role.nama,
             role=role.nama,
-            status=user.status.value,
-            foto_profil=user.foto_profil,
+            status=status_str,
+            foto_profil=getattr(user, "foto_profil", None),
             last_login=user.last_login,
             created_at=user.created_at,
         ),
@@ -395,88 +501,62 @@ async def change_password(
 @router.post("/reset-password", response_model=BaseResponse)
 async def forgot_password(req: ResetPasswordRequest, db: AsyncSession = Depends(get_db)):
     """
-    Kirim kode OTP 6-digit verifikasi lupa password via SMTP.
-    Mengecek ke seluruh peran (Santri, Guru, Wali, Admin).
-    Jika email tidak ditemukan, mengembalikan HTTP 404 'Email tidak terdaftar'.
+    Kirim kode OTP 6-digit verifikasi lupa password melalui Gmail SMTP.
+    Menerapkan batas cooldown kirim ulang 60 detik dan mengembalikan 503 bila SMTP belum dikonfigurasi/gagal.
     """
-    clean_email = req.email.strip().lower()
-
-    # 1. Cek di tabel User langsung (Admin, Guru, Wali, Santri yang terdaftar)
-    result = await db.execute(
-        select(User).where(
-            or_(
-                func.lower(User.email) == clean_email,
-                func.lower(User.username) == clean_email,
-            )
-        )
-    )
-    user = result.scalar_one_or_none()
-
-    # 2. Cek Santri via NIS jika belum ditemukan
-    if not user:
-        santri_res = await db.execute(
-            select(Santri).where(func.lower(Santri.nis) == clean_email)
-        )
-        santri_obj = santri_res.scalar_one_or_none()
-        if santri_obj and santri_obj.user_id:
-            user_res = await db.execute(select(User).where(User.id == santri_obj.user_id))
-            user = user_res.scalar_one_or_none()
-
-    # 3. Cek Guru via NIP atau No Telepon jika belum ditemukan
-    if not user:
-        guru_res = await db.execute(
-            select(Guru).where(
-                or_(
-                    func.lower(Guru.nip) == clean_email,
-                    Guru.no_telepon == clean_email,
-                )
-            )
-        )
-        guru_obj = guru_res.scalar_one_or_none()
-        if guru_obj and guru_obj.user_id:
-            user_res = await db.execute(select(User).where(User.id == guru_obj.user_id))
-            user = user_res.scalar_one_or_none()
-
-    # 4. Cek Wali via No Telepon jika belum ditemukan
-    if not user:
-        wali_res = await db.execute(
-            select(Wali).where(Wali.no_telepon == clean_email)
-        )
-        wali_obj = wali_res.scalar_one_or_none()
-        if wali_obj and wali_obj.user_id:
-            user_res = await db.execute(select(User).where(User.id == wali_obj.user_id))
-            user = user_res.scalar_one_or_none()
-
-    # Jika email tidak ditemukan pada semua peran
+    user = await _find_user_for_otp(req.email, db)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Email tidak terdaftar",
         )
 
-    # Buat kode OTP 6-digit numerik & expired 5 menit
-    otp = generate_otp(6)
-    user.otp_code = otp
-    user.otp_expires_at = datetime.now() + timedelta(minutes=settings.OTP_EXPIRE_MINUTES)
-    await db.flush()
+    target_email = (user.email or "").strip()
+    if "@" not in target_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Akun ini belum memiliki alamat Gmail/email yang valid untuk menerima OTP.",
+        )
 
-    target_email = user.email or clean_email
+    now = datetime.now()
+    cooldown_sec = settings.OTP_RESEND_COOLDOWN_SECONDS
+    if user.otp_code and user.otp_expires_at:
+        issued_at = user.otp_expires_at - timedelta(minutes=settings.OTP_EXPIRE_MINUTES)
+        last_sent = _OTP_LAST_SENT_AT.get(user.id) or issued_at
+        elapsed = (now - last_sent).total_seconds()
+        if 0 <= elapsed < cooldown_sec:
+            remaining = max(1, int(cooldown_sec - elapsed))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Mohon tunggu {remaining} detik sebelum meminta kirim ulang kode OTP.",
+            )
 
-    # WAJIB: Log kode OTP mencolok di terminal backend untuk pengujian / development
-    print(f"\n=============================================")
-    print(f"KODE OTP UNTUK {target_email} ADALAH: {otp}")
-    print(f"MASA BERLAKU: {settings.OTP_EXPIRE_MINUTES} MENIT")
-    print(f"=============================================\n")
-    logger.info(f"🔑 [DEV OTP] KODE OTP UNTUK {target_email} ADALAH: {otp}")
+    otp = generate_otp(settings.OTP_LENGTH)
 
-    # Kirim email via SMTP dibungkus try-except (Bypass error jika SMTP offline/gagal)
     try:
         await send_otp_email(target_email, otp, expired_minutes=settings.OTP_EXPIRE_MINUTES)
-    except Exception as e:
-        logger.warning(f"⚠️ SMTP error saat mengirim OTP ke {target_email}: {e}. Melanjutkan proses (Bypass Dev Mode).")
+    except (SmtpConfigurationError, SmtpDeliveryError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+    user.otp_code = otp
+    user.otp_expires_at = now + timedelta(minutes=settings.OTP_EXPIRE_MINUTES)
+    _OTP_FAILED_ATTEMPTS[user.id] = 0
+    _OTP_LAST_SENT_AT[user.id] = now
+
+    db.add(AuditLog(
+        user_id=user.id,
+        action="FORGOT_PASSWORD_OTP_SENT",
+        entity_type="user",
+        entity_id=user.id,
+        detail=f"Kode OTP reset kata sandi dikirim ke {target_email}",
+    ))
+    await db.commit()
 
     return BaseResponse(
-        message="Kode OTP telah dikirim ke email Anda. Silakan periksa kotak masuk atau spam (berlaku 5 menit)."
+        message=f"Kode OTP 6 digit telah dikirim ke {target_email}. Silakan periksa kotak masuk atau folder spam (berlaku {settings.OTP_EXPIRE_MINUTES} menit)."
     )
 
 
@@ -485,25 +565,11 @@ async def verify_otp_step(req: VerifyOTPOnlyRequest, db: AsyncSession = Depends(
     """
     Verifikasi kode OTP saja (tahap intermediate sebelum menampilkan form password baru).
     """
-    clean_email = req.email.strip().lower()
-    result = await db.execute(
-        select(User).where(
-            or_(
-                func.lower(User.email) == clean_email,
-                func.lower(User.username) == clean_email,
-            )
-        )
-    )
-    user = result.scalar_one_or_none()
+    user = await _find_user_for_otp(req.email, db)
     if not user:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Email tidak terdaftar.")
 
-    if not user.otp_code or user.otp_code.strip() != req.otp.strip():
-        raise HTTPException(400, "Kode OTP salah. Harap periksa kembali email Anda.")
-
-    if user.otp_expires_at and user.otp_expires_at < datetime.now():
-        raise HTTPException(400, "Kode OTP sudah kedaluwarsa (lebih dari 5 menit). Silakan minta kode baru.")
-
+    await _verify_user_otp(user, req.otp, db)
     return BaseResponse(message="Kode OTP valid! Silakan masukkan kata sandi baru Anda.")
 
 
@@ -511,36 +577,25 @@ async def verify_otp_step(req: VerifyOTPOnlyRequest, db: AsyncSession = Depends(
 @router.post("/confirm-reset-password", response_model=BaseResponse)
 async def verify_otp_and_set_password(req: VerifyOTPRequest, db: AsyncSession = Depends(get_db)):
     """
-    Verifikasi kode OTP dan setel kata sandi baru (batas waktu 5 menit).
+    Verifikasi kode OTP (sekali pakai) dan setel kata sandi baru.
     """
-    clean_email = req.email.strip().lower()
-    result = await db.execute(
-        select(User).where(
-            or_(
-                func.lower(User.email) == clean_email,
-                func.lower(User.username) == clean_email,
-            )
-        )
-    )
-    user = result.scalar_one_or_none()
+    user = await _find_user_for_otp(req.email, db)
     if not user:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Email tidak terdaftar.")
 
-    if not user.otp_code or user.otp_code.strip() != req.otp.strip():
-        raise HTTPException(400, "Kode OTP salah. Harap periksa kembali email Anda.")
+    await _verify_user_otp(user, req.otp, db)
 
-    if user.otp_expires_at and user.otp_expires_at < datetime.now():
-        raise HTTPException(400, "Kode OTP sudah kedaluwarsa (lebih dari 5 menit). Silakan minta kode baru.")
-
-    # Update password baru
     user.password_hash = hash_password(req.new_password)
     user.otp_code = None
     user.otp_expires_at = None
+    _OTP_FAILED_ATTEMPTS.pop(user.id, None)
+    _OTP_LAST_SENT_AT.pop(user.id, None)
 
     db.add(AuditLog(
         user_id=user.id, action="reset_password_otp", entity_type="user", entity_id=user.id,
         detail=f"User {user.email} successfully reset password via Gmail OTP",
     ))
+    await db.commit()
 
     return BaseResponse(message="Kata sandi berhasil diperbarui! Silakan masuk menggunakan kata sandi baru Anda.")
 
@@ -573,11 +628,11 @@ async def get_me(
         alamat=user.alamat,
         jenis_kelamin=jk_str,
         identitas_id=user.identitas_id,
-        is_approved=user.is_approved,
+        is_approved=True if (role.nama.lower() == "admin" or str(user.status).lower() in ("active", "userstatus.active")) else bool(user.is_approved),
         role_id=user.role_id,
         role_nama=role.nama,
         role=role.nama,
-        status=user.status.value,
+        status=user.status.value if hasattr(user.status, "value") else str(user.status),
         foto_profil=user.foto_profil,
         last_login=user.last_login,
         created_at=user.created_at,
@@ -651,11 +706,11 @@ async def update_profile(
         alamat=user.alamat,
         jenis_kelamin=jk_str,
         identitas_id=user.identitas_id,
-        is_approved=user.is_approved,
+        is_approved=True if (role.nama.lower() == "admin" or str(user.status).lower() in ("active", "userstatus.active")) else bool(user.is_approved),
         role_id=user.role_id,
         role_nama=role.nama,
         role=role.nama,
-        status=user.status.value,
+        status=user.status.value if hasattr(user.status, "value") else str(user.status),
         foto_profil=user.foto_profil,
         last_login=user.last_login,
         created_at=user.created_at,

@@ -54,9 +54,11 @@ class Settings(BaseSettings):
     BACKEND_PORT: int = 8000
     
     # --- OTP ---
-    OTP_PROVIDER: str = "console"  # console, email, whatsapp
+    OTP_PROVIDER: str = "email"  # email, console
     OTP_EXPIRE_MINUTES: int = 5
     OTP_LENGTH: int = 6
+    OTP_RESEND_COOLDOWN_SECONDS: int = 60
+    OTP_MAX_FAILED_ATTEMPTS: int = 5
     
     # --- Email & Gmail SMTP (Lupa Password & Notifikasi) ---
     SMTP_HOST: str = "smtp.gmail.com"
@@ -65,6 +67,8 @@ class Settings(BaseSettings):
     SMTP_USER: Optional[str] = None
     SMTP_PASSWORD: Optional[str] = None
     SMTP_FROM: Optional[str] = None
+    SMTP_FROM_NAME: str = "Pesantren AI System"
+    SMTP_USE_TLS: bool = True
     
     # --- Timezone ---
     TIMEZONE: str = "Asia/Jakarta"
