@@ -19,7 +19,11 @@ import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import type { Santri, Kelas, Jenjang, Wali, ApiResponse } from '../types';
 
-export const SantriPage: React.FC = () => {
+export interface SantriPageProps {
+  onNavigate?: (tab: string) => void;
+}
+
+export const SantriPage: React.FC<SantriPageProps> = ({ onNavigate }) => {
   const { user } = useAuth();
   const rawRole = (user?.role || (user as any)?.role_nama || '').toLowerCase();
   const isAdmin = rawRole === 'admin';
@@ -31,7 +35,7 @@ export const SantriPage: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [filterKelas, setFilterKelas] = useState<string>('all');
   const [filterGender, setFilterGender] = useState<string>('all');
-  const [filterFace, setFilterFace] = useState<string>('all');
+  const [filterFace, setFilterFace] = useState<'not_registered' | 'registered' | 'all'>('not_registered');
 
   // Modal states
   const [showFormModal, setShowFormModal] = useState(false);
@@ -88,7 +92,6 @@ export const SantriPage: React.FC = () => {
       if (searchTerm) url += `&search=${encodeURIComponent(searchTerm)}`;
       if (filterKelas !== 'all') url += `&kelas_id=${filterKelas}`;
       if (filterGender !== 'all') url += `&jenis_kelamin=${filterGender}`;
-      if (filterFace !== 'all') url += `&face_registered=${filterFace === 'registered'}`;
 
       const res = await api.get<ApiResponse<Santri[]>>(url);
       if (res && res.data) {
@@ -99,7 +102,7 @@ export const SantriPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [searchTerm, filterKelas, filterGender, filterFace]);
+  }, [searchTerm, filterKelas, filterGender]);
 
   const fetchKelas = async () => {
     try {
@@ -127,6 +130,24 @@ export const SantriPage: React.FC = () => {
     fetchSantri();
     fetchKelas();
     fetchJenjang();
+  }, [fetchSantri]);
+
+  // SINKRONISASI KETAT: Auto-Refresh saat window browser mendapatkan fokus kembali (misal setelah registrasi di HP)
+  useEffect(() => {
+    const handleFocus = () => {
+      fetchSantri();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchSantri();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [fetchSantri]);
 
   const handleOpenCreate = () => {
@@ -244,10 +265,30 @@ export const SantriPage: React.FC = () => {
     }
   };
 
+  const handleDeleteFace = async (santri: Santri) => {
+    if (!window.confirm(`Yakin ingin menghapus seluruh data biometrik wajah santri ${santri.nama_lengkap}?`)) {
+      return;
+    }
+    try {
+      await api.delete(`/face-enrollment/${santri.id}`);
+      showToast('success', `Data biometrik ${santri.nama_lengkap} berhasil dihapus.`);
+      await fetchSantri();
+    } catch (err: any) {
+      showToast('error', err.message || 'Gagal menghapus data biometrik.');
+    }
+  };
+
   const totalSantri = santriList.length;
   const totalFaceReg = santriList.filter((s) => s.face_registered).length;
+  const totalUnreg = santriList.filter((s) => !s.face_registered).length;
   const totalLaki = santriList.filter((s) => s.jenis_kelamin === 'laki-laki').length;
   const totalPerempuan = santriList.filter((s) => s.jenis_kelamin === 'perempuan').length;
+
+  const displayedSantri = santriList.filter((s) => {
+    if (filterFace === 'registered') return s.face_registered;
+    if (filterFace === 'not_registered') return !s.face_registered;
+    return true;
+  });
 
   return (
     <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
@@ -433,7 +474,7 @@ export const SantriPage: React.FC = () => {
             <span style={{ fontSize: '0.80rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Biometrik:</span>
             <select
               value={filterFace}
-              onChange={(e) => setFilterFace(e.target.value)}
+              onChange={(e) => setFilterFace(e.target.value as any)}
               className="form-select"
               style={{ padding: '6px 10px', fontSize: '0.82rem', width: 'auto' }}
             >
@@ -443,6 +484,66 @@ export const SantriPage: React.FC = () => {
             </select>
           </div>
         </div>
+      </div>
+
+      {/* TAB STATUS REGISTRASI WAJAH: BELUM REGISTRASI vs SUDAH REGISTRASI */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          onClick={() => setFilterFace('not_registered')}
+          className={`btn ${filterFace === 'not_registered' ? 'btn-primary' : 'btn-secondary'}`}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontWeight: 700,
+            padding: '10px 20px',
+            fontSize: '0.88rem',
+            backgroundColor: filterFace === 'not_registered' ? '#d97706' : undefined,
+            color: filterFace === 'not_registered' ? '#ffffff' : undefined,
+            borderColor: filterFace === 'not_registered' ? '#d97706' : undefined,
+          }}
+        >
+          <AlertTriangle size={17} />
+          <span>Belum Registrasi ({totalUnreg})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilterFace('registered')}
+          className={`btn ${filterFace === 'registered' ? 'btn-primary' : 'btn-secondary'}`}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontWeight: 700,
+            padding: '10px 20px',
+            fontSize: '0.88rem',
+            backgroundColor: filterFace === 'registered' ? 'var(--emerald-700)' : undefined,
+            color: filterFace === 'registered' ? '#ffffff' : undefined,
+            borderColor: filterFace === 'registered' ? 'var(--emerald-700)' : undefined,
+          }}
+        >
+          <CheckCircle2 size={17} />
+          <span>Sudah Registrasi ({totalFaceReg})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilterFace('all')}
+          className={`btn ${filterFace === 'all' ? 'btn-primary' : 'btn-secondary'}`}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            fontWeight: 600,
+            padding: '10px 18px',
+            fontSize: '0.86rem',
+          }}
+        >
+          <Users size={16} />
+          <span>Semua Santri ({totalSantri})</span>
+        </button>
       </div>
 
       {/* Table Section */}
@@ -472,14 +573,28 @@ export const SantriPage: React.FC = () => {
                     </div>
                   </td>
                 </tr>
-              ) : santriList.length === 0 ? (
+              ) : displayedSantri.length === 0 ? (
                 <tr>
-                  <td colSpan={9} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-secondary)' }}>
-                    Belum ada data
+                  <td colSpan={9} style={{ textAlign: 'center', padding: '44px 20px', color: 'var(--text-secondary)' }}>
+                    <UserCheck size={38} style={{ margin: '0 auto 10px', color: 'var(--text-muted)' }} />
+                    <div style={{ fontWeight: 700, fontSize: '0.96rem', color: 'var(--text-main)' }}>
+                      {filterFace === 'not_registered'
+                        ? 'Alhamdulillah! Semua santri sudah memiliki data biometrik wajah terdaftar.'
+                        : filterFace === 'registered'
+                        ? 'Belum ada santri dengan data wajah terdaftar.'
+                        : 'Belum ada data santri ditemukan.'}
+                    </div>
+                    <div style={{ fontSize: '0.80rem', marginTop: '4px' }}>
+                      {filterFace === 'not_registered'
+                        ? 'Buka tab "Sudah Registrasi" untuk melihat atau mendaftarkan ulang wajah santri.'
+                        : filterFace === 'registered'
+                        ? 'Buka tab "Belum Registrasi" untuk memulai pendaftaran biometrik wajah santri.'
+                        : 'Coba ubah kata kunci pencarian atau filter kelas/gender.'}
+                    </div>
                   </td>
                 </tr>
               ) : (
-                santriList.map((s, idx) => (
+                displayedSantri.map((s, idx) => (
                   <tr key={s.id} style={{ backgroundColor: idx % 2 === 0 ? '#ffffff' : 'var(--bg-app)' }}>
                     <td style={{ color: 'var(--text-muted)', fontWeight: 600 }}>{idx + 1}</td>
                     <td>
@@ -489,8 +604,16 @@ export const SantriPage: React.FC = () => {
                             width: '36px',
                             height: '36px',
                             borderRadius: '50%',
-                            backgroundColor: s.jenis_kelamin === 'laki-laki' ? 'var(--emerald-100)' : '#fce7f3',
-                            color: s.jenis_kelamin === 'laki-laki' ? 'var(--emerald-800)' : '#be185d',
+                            backgroundColor: s.face_registered
+                              ? 'var(--emerald-100)'
+                              : s.jenis_kelamin === 'laki-laki'
+                              ? '#fef3c7'
+                              : '#fce7f3',
+                            color: s.face_registered
+                              ? 'var(--emerald-800)'
+                              : s.jenis_kelamin === 'laki-laki'
+                              ? '#d97706'
+                              : '#be185d',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -498,7 +621,7 @@ export const SantriPage: React.FC = () => {
                             fontSize: '0.85rem',
                           }}
                         >
-                          {s.nama_lengkap.charAt(0).toUpperCase()}
+                          {(String(s?.nama_lengkap || 'S').charAt(0).toUpperCase()) || 'S'}
                         </div>
                         <div>
                           <div style={{ fontWeight: 700, color: 'var(--text-main)' }}>{s.nama_lengkap}</div>
@@ -536,8 +659,8 @@ export const SantriPage: React.FC = () => {
                         </span>
                       ) : (
                         <span className="badge badge-gold" title="Santri belum melakukan enroll wajah">
-                          <ScanFace size={12} />
-                          Belum Enroll
+                          <AlertTriangle size={12} />
+                          Belum Terdaftar
                         </span>
                       )}
                     </td>
@@ -565,6 +688,72 @@ export const SantriPage: React.FC = () => {
                     </td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                        {/* Tombol Biometrik Wajah Cepat */}
+                        {isAdmin && !s.face_registered && onNavigate && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate('face_enrollment')}
+                            className="btn btn-sm"
+                            style={{
+                              backgroundColor: 'var(--emerald-700)',
+                              color: '#ffffff',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '0.76rem',
+                              fontWeight: 700,
+                              padding: '5px 9px',
+                            }}
+                            title="Buka Kamera e-KYC untuk mendaftarkan wajah santri ini"
+                          >
+                            <ScanFace size={13} />
+                            <span>Daftarkan Wajah</span>
+                          </button>
+                        )}
+                        {isAdmin && s.face_registered && (
+                          <>
+                            {onNavigate && (
+                              <button
+                                type="button"
+                                onClick={() => onNavigate('face_enrollment')}
+                                className="btn btn-sm"
+                                style={{
+                                  backgroundColor: '#2563eb',
+                                  color: '#ffffff',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  fontSize: '0.74rem',
+                                  fontWeight: 700,
+                                  padding: '5px 8px',
+                                }}
+                                title="Registrasi Ulang Wajah"
+                              >
+                                <RefreshCw size={12} />
+                                <span>Reg. Ulang</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteFace(s)}
+                              className="btn btn-sm"
+                              style={{
+                                backgroundColor: '#dc2626',
+                                color: '#ffffff',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '3px',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                padding: '5px 7px',
+                              }}
+                              title="Hapus Biometrik Wajah"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </>
+                        )}
+
                         <button
                           onClick={() => handleOpenDetail(s)}
                           className="btn btn-secondary btn-sm"
@@ -817,12 +1006,35 @@ export const SantriPage: React.FC = () => {
                   </div>
                   <div style={{ marginTop: '6px' }}>
                     {selectedSantri.face_registered ? (
-                      <span className="badge badge-emerald">
-                        <CheckCircle2 size={12} /> Biometrik AI Terdaftar
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span className="badge badge-emerald">
+                          <CheckCircle2 size={12} /> Status: Wajah Terdaftar
+                        </span>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!window.confirm(`Hapus data biometrik wajah untuk santri ${selectedSantri.nama_lengkap}?`)) return;
+                              try {
+                                await api.delete(`/face-enrollment/${selectedSantri.id}`);
+                                showToast('success', `Data biometrik santri ${selectedSantri.nama_lengkap} berhasil dihapus.`);
+                                setSelectedSantri({ ...selectedSantri, face_registered: false, foto: undefined });
+                                await fetchSantri();
+                              } catch (e: any) {
+                                showToast('error', e.message || 'Gagal menghapus biometrik wajah');
+                              }
+                            }}
+                            className="btn btn-secondary btn-sm"
+                            style={{ color: '#dc2626', borderColor: '#fca5a5', fontSize: '0.74rem', padding: '2px 8px' }}
+                            title="Hapus Biometrik Wajah Santri"
+                          >
+                            <Trash2 size={12} /> Hapus Biometrik
+                          </button>
+                        )}
+                      </div>
                     ) : (
                       <span className="badge badge-gold">
-                        <ScanFace size={12} /> Belum Pendaftaran Wajah
+                        <ScanFace size={12} /> Status: Belum Terdaftar
                       </span>
                     )}
                   </div>

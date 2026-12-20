@@ -15,6 +15,7 @@ dependencies:
   cupertino_icons: ^1.0.8
   google_fonts: ^6.2.1
   flutter_svg: ^2.0.10+1
+  marquee: ^2.2.3
 
   # ── State Management
   provider: ^6.1.2
@@ -51,6 +52,10 @@ dependencies:
   shimmer: ^3.0.0
   percent_indicator: ^4.2.4
   badges: ^3.1.2
+  camera: ^0.12.2
+  google_mlkit_face_detection: ^1.0.1
+  permission_handler: ^13.0.2
+  mjpeg_stream: ^1.0.1
 
 dev_dependencies:
   flutter_test:

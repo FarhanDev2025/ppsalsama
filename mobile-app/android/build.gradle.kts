@@ -27,7 +27,7 @@ subprojects {
                 val compileSdkVersionMethod = android.javaClass.methods.find {
                     it.name == "compileSdkVersion" && it.parameterTypes.size == 1 && (it.parameterTypes[0] == Int::class.javaPrimitiveType || it.parameterTypes[0] == Integer::class.java)
                 }
-                compileSdkVersionMethod?.invoke(android, 36)
+                compileSdkVersionMethod?.invoke(android, 37)
             } catch (_: Throwable) {
             }
         }

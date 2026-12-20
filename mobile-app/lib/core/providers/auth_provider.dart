@@ -93,7 +93,7 @@ class AuthProvider with ChangeNotifier {
   // ── Update Profile Pengguna (Email, Nama, HP, Foto) & Sinkron State
   Future<UserModel> updateUserProfile({
     String? namaLengkap,
-    required String email,
+    String? email,
     String? phone,
     String? fotoProfil,
   }) async {
@@ -246,13 +246,25 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
-  // ── Logout
+  // ── Logout Manual
   Future<void> logout() async {
     _setLoading(true);
     await _repo.logout();
     _currentUser = null;
     _status = AuthStatus.unauthenticated;
+    _errorMessage = null;
     _setLoading(false);
+  }
+
+  // ── Auto-Logout Paksa saat HTTP 401 Unauthorized (Token Kedaluwarsa / Tidak Valid)
+  Future<void> handleSessionExpired() async {
+    _currentUser = null;
+    _status = AuthStatus.unauthenticated;
+    _isLoading = false;
+    _errorMessage = null;
+    DioClient().clearToken();
+    notifyListeners();
+    await DioClient().purgeLocalAuthData();
   }
 
   void clearError() {

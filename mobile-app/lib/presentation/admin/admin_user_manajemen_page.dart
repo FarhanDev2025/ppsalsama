@@ -1,9 +1,13 @@
 // lib/presentation/admin/admin_user_manajemen_page.dart
 // Halaman Manajemen User & Admin (100% Selaras dengan UserManajemenPage.tsx di Web)
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../../core/network/dio_client.dart';
+import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
+import '../home/views/admin_beranda_view.dart';
 import '../widgets/common/pesantren_app_bar.dart';
 
 class AdminUserManajemenPage extends StatefulWidget {
@@ -19,6 +23,7 @@ class _AdminUserManajemenPageState extends State<AdminUserManajemenPage> {
   final DioClient _dio = DioClient();
   List<Map<String, dynamic>> _users = [];
   bool _isLoading = true;
+  bool _isDeleting = false;
   String _searchQuery = '';
   String _selectedRole = 'semua';
   String _selectedStatus = 'semua';
@@ -37,21 +42,27 @@ class _AdminUserManajemenPageState extends State<AdminUserManajemenPage> {
     super.dispose();
   }
 
-  Future<void> _fetchUsers() async {
-    setState(() => _isLoading = true);
+  Future<void> _fetchUsers({bool silent = false}) async {
+    if (!silent && mounted) {
+      setState(() => _isLoading = true);
+    }
     try {
       final res = await _dio.get('/users?per_page=100');
       final raw = res.data is Map
           ? (res.data['data'] ?? res.data['items'] ?? [])
           : (res.data is List ? res.data : []);
-      if (raw is List) {
+      if (raw is List && mounted) {
         setState(() {
-          _users = raw.cast<Map<String, dynamic>>();
+          _users = raw.map((e) => Map<String, dynamic>.from(e as Map)).toList();
           _isLoading = false;
         });
+      } else if (mounted) {
+        setState(() => _isLoading = false);
       }
     } catch (_) {
-      setState(() => _isLoading = false);
+      if (mounted && !silent) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -212,9 +223,111 @@ class _AdminUserManajemenPageState extends State<AdminUserManajemenPage> {
         );
         _fetchUsers();
       } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Gagal mengubah status: $e'), backgroundColor: AppColors.error),
+          );
+        }
+      }
+    }
+  }
+
+  String _extractErrorMessage(Object error) {
+    if (error is DioException) {
+      final data = error.response?.data;
+      if (data is Map) {
+        final detail = data['detail'] ?? data['message'];
+        if (detail != null && detail.toString().trim().isNotEmpty) {
+          return detail.toString();
+        }
+      }
+      if (error.message != null && error.message!.trim().isNotEmpty) {
+        return error.message!;
+      }
+    }
+    return error.toString();
+  }
+
+  Future<void> _deleteUser(Map<String, dynamic> u) async {
+    final userId = u['id'];
+    if (userId == null || _isDeleting) return;
+
+    final nama = (u['nama_lengkap'] ?? u['username'] ?? 'Pengguna').toString();
+    final role = (u['role'] ?? u['role_nama'] ?? '').toString().toLowerCase();
+    final isGuru = role == 'guru';
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(isGuru ? 'Hapus Data Guru' : 'Hapus Akun Pengguna'),
+        content: Text(
+          isGuru
+              ? 'Apakah Anda yakin ingin menghapus guru ini?\n\nNama: $nama\nProfil guru, jadwal mengajar, dan riwayat absensi terkait akan ikut terhapus.'
+              : 'Apakah Anda yakin ingin menghapus pengguna ini?\n\nNama: $nama\nSeluruh data terkait akun ini akan ikut terhapus.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.error, foregroundColor: Colors.white),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true || !mounted) return;
+
+    setState(() => _isDeleting = true);
+    try {
+      final res = await _dio.delete('/users/$userId');
+      if (res.statusCode == 200 || res.statusCode == 204 || res.statusCode == 404) {
+        if (mounted) {
+          setState(() {
+            _users.removeWhere((item) => item['id'].toString() == userId.toString());
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(isGuru ? 'Guru berhasil dihapus' : 'Pengguna berhasil dihapus'),
+              backgroundColor: AppColors.emerald700,
+            ),
+          );
+          AdminBerandaView.refresh();
+          await _fetchUsers(silent: true);
+        }
+      }
+    } catch (e) {
+      if (e is DioException && e.response?.statusCode == 404) {
+        if (mounted) {
+          setState(() {
+            _users.removeWhere((item) => item['id'].toString() == userId.toString());
+          });
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(isGuru ? 'Guru berhasil dihapus' : 'Pengguna berhasil dihapus'),
+              backgroundColor: AppColors.emerald700,
+            ),
+          );
+          AdminBerandaView.refresh();
+          await _fetchUsers(silent: true);
+        }
+        return;
+      }
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Gagal mengubah status: $e'), backgroundColor: AppColors.error),
+          SnackBar(
+            content: Text('Gagal menghapus akun: ${_extractErrorMessage(e)}'),
+            backgroundColor: AppColors.error,
+          ),
         );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isDeleting = false);
       }
     }
   }
@@ -237,6 +350,7 @@ class _AdminUserManajemenPageState extends State<AdminUserManajemenPage> {
 
   @override
   Widget build(BuildContext context) {
+    final currentUserId = context.watch<AuthProvider>().currentUser?.id;
     return Scaffold(
       backgroundColor: AppColors.bgApp,
       appBar: PesantrenAppBar(
@@ -401,6 +515,9 @@ class _AdminUserManajemenPageState extends State<AdminUserManajemenPage> {
                           final status = (u['status'] ?? 'active').toString().toLowerCase();
                           final isActive = status == 'active';
                           final roleColor = _getRoleColor(role);
+                          final isSelf = currentUserId != null && u['id'].toString() == currentUserId.toString();
+                          final displayName = (u['nama_lengkap'] ?? u['username'] ?? 'U').toString().trim();
+                          final initial = displayName.isNotEmpty ? displayName[0].toUpperCase() : 'U';
 
                           return Container(
                             padding: const EdgeInsets.all(14),
@@ -423,7 +540,7 @@ class _AdminUserManajemenPageState extends State<AdminUserManajemenPage> {
                                   radius: 22,
                                   backgroundColor: roleColor.withOpacity(0.12),
                                   child: Text(
-                                    (u['nama_lengkap'] ?? u['username'] ?? 'U').toString().substring(0, 1).toUpperCase(),
+                                    initial,
                                     style: TextStyle(color: roleColor, fontWeight: FontWeight.bold, fontSize: 16),
                                   ),
                                 ),
@@ -459,41 +576,67 @@ class _AdminUserManajemenPageState extends State<AdminUserManajemenPage> {
                                         style: const TextStyle(fontSize: 11.5, color: AppColors.textSec),
                                       ),
                                       const SizedBox(height: 8),
-                                      Row(
-                                        children: [
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: isActive ? const Color(0xFFD1FAE5) : const Color(0xFFFEE2E2),
-                                              borderRadius: BorderRadius.circular(6),
-                                            ),
-                                            child: Text(
-                                              isActive ? '● AKTIF' : '● SUSPEND',
-                                              style: TextStyle(
-                                                fontSize: 9.5,
-                                                fontWeight: FontWeight.w800,
-                                                color: isActive ? const Color(0xFF065F46) : const Color(0xFF991B1B),
+                                      SizedBox(
+                                        width: double.infinity,
+                                        child: Wrap(
+                                          alignment: WrapAlignment.spaceBetween,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          spacing: 8,
+                                          runSpacing: 4,
+                                          children: [
+                                            Container(
+                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: isActive ? const Color(0xFFD1FAE5) : const Color(0xFFFEE2E2),
+                                                borderRadius: BorderRadius.circular(6),
+                                              ),
+                                              child: Text(
+                                                isActive ? '● AKTIF' : '● SUSPEND',
+                                                style: TextStyle(
+                                                  fontSize: 9.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: isActive ? const Color(0xFF065F46) : const Color(0xFF991B1B),
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                          const Spacer(),
-                                          TextButton(
-                                            style: TextButton.styleFrom(
-                                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                              minimumSize: Size.zero,
-                                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                            Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                TextButton(
+                                                  style: TextButton.styleFrom(
+                                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                    minimumSize: Size.zero,
+                                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                                  ),
+                                                  onPressed: () => _toggleUserStatus(u),
+                                                  child: Text(
+                                                    isActive ? 'Nonaktifkan' : 'Aktifkan Akun',
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.bold,
+                                                      color: isActive ? AppColors.error : AppColors.emerald700,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (!isSelf) ...[
+                                                  const SizedBox(width: 4),
+                                                  SizedBox(
+                                                    width: 28,
+                                                    height: 28,
+                                                    child: IconButton(
+                                                      icon: const Icon(Icons.delete_outline, color: AppColors.error, size: 18),
+                                                      tooltip: role.toLowerCase() == 'guru' ? 'Hapus Guru' : 'Hapus Pengguna',
+                                                      padding: EdgeInsets.zero,
+                                                      visualDensity: VisualDensity.compact,
+                                                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                                      onPressed: _isDeleting ? null : () => _deleteUser(u),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ],
                                             ),
-                                            onPressed: () => _toggleUserStatus(u),
-                                            child: Text(
-                                              isActive ? 'Nonaktifkan' : 'Aktifkan Akun',
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: FontWeight.bold,
-                                                color: isActive ? AppColors.error : AppColors.emerald700,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
+                                          ],
+                                        ),
                                       ),
                                     ],
                                   ),

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../widgets/common/pesantren_app_bar.dart';
+import '../profile/account_settings_page.dart';
 
 class GuruProfilePage extends StatelessWidget {
   const GuruProfilePage({super.key});
@@ -123,6 +124,18 @@ class GuruProfilePage extends StatelessWidget {
               ),
               child: Column(
                 children: [
+                  ListTile(
+                    leading: const Icon(Icons.manage_accounts_outlined, color: AppColors.emerald700),
+                    title: const Text('Pengaturan Akun & Profil', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                    subtitle: const Text('Edit nama, email, dan nomor telepon', style: TextStyle(fontSize: 11, color: AppColors.textSec)),
+                    trailing: const Icon(Icons.chevron_right, color: AppColors.textMuted),
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const AccountSettingsPage()),
+                      );
+                    },
+                  ),
+                  const Divider(height: 1),
                   ListTile(
                     leading: const Icon(Icons.lock_reset, color: AppColors.emerald700),
                     title: const Text('Ubah Kata Sandi', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),

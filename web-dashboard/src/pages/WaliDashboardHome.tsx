@@ -353,7 +353,7 @@ export const WaliDashboardHome: React.FC<{ onNavigate: (tab: string) => void }> 
                 border: '2px solid #BFDBFE',
               }}
             >
-              {activeChild.nama.charAt(0).toUpperCase()}
+              {(String(activeChild?.nama || 'S').charAt(0).toUpperCase()) || 'S'}
             </div>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

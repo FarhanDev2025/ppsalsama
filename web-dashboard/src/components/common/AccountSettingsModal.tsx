@@ -57,8 +57,9 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({ isOp
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim()) {
-      setErrorMsg('Alamat email/Gmail tidak boleh kosong');
+    const trimmedEmail = email.trim();
+    if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorMsg('Format email tidak valid (contoh: user@pesantren.id)');
       return;
     }
 
@@ -69,7 +70,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({ isOp
     try {
       const updatedUser = await authService.updateProfile({
         nama_lengkap: namaLengkap.trim(),
-        email: email.trim(),
+        email: trimmedEmail,
         no_telepon: noTelepon.trim(),
         foto_profil: avatarPreview,
       });
@@ -78,7 +79,7 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({ isOp
       updateUser(updatedUser);
       await refreshUser();
 
-      setSuccessMsg('Email dan profil akun berhasil disimpan secara permanen!');
+      setSuccessMsg('Profil akun berhasil disimpan secara permanen!');
       setTimeout(() => {
         setSuccessMsg('');
         onClose();
@@ -385,13 +386,13 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({ isOp
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  Email
+                  Email (Opsional)
                 </label>
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  required
+                  placeholder="Belum diatur (opsional)"
                   style={{
                     width: '100%',
                     padding: '10px 14px',
@@ -406,13 +407,13 @@ export const AccountSettingsModal: React.FC<AccountSettingsModalProps> = ({ isOp
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                  Nomor HP / WhatsApp
+                  Nomor HP / WhatsApp (Opsional)
                 </label>
                 <input
                   type="text"
                   value={noTelepon}
                   onChange={(e) => setNoTelepon(e.target.value)}
-                  placeholder="08xxxxxxxxxx"
+                  placeholder="Belum diatur (contoh: 08123456789)"
                   style={{
                     width: '100%',
                     padding: '10px 14px',

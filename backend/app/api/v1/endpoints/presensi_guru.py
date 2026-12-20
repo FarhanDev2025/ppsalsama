@@ -8,7 +8,7 @@ from datetime import date, datetime, time
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_
+from sqlalchemy import select, func, and_, or_
 from sqlalchemy.orm import joinedload
 from loguru import logger
 
@@ -18,6 +18,12 @@ from app.core.config import settings
 from app.models.models import AbsensiGuru, Guru, StatusKehadiran, AuditLog
 from app.schemas.schemas import (
     AbsensiGuruResponse, AbsensiGuruCreateRequest, AbsensiGuruManualRequest, BaseResponse,
+)
+from app.api.v1.endpoints.dashboard import (
+    resolve_monitoring_period_bounds,
+    parse_attendance_status,
+    _clean_optional_str,
+    _parse_optional_iso_date,
 )
 
 router = APIRouter()
@@ -282,56 +288,94 @@ async def record_manual_guru_attendance(
 @router.get("/riwayat", response_model=dict)
 async def list_presensi_guru(
     page: int = Query(1, ge=1),
-    per_page: int = Query(20, ge=1, le=100),
+    per_page: int = Query(20, ge=1, le=200),
+    period: Optional[str] = Query(None, description="Rentang waktu: today, this_week, this_month, this_year, all"),
     tanggal: Optional[date] = Query(None),
+    date_param: Optional[str] = Query(None, alias="date", description="Alias filter tanggal YYYY-MM-DD"),
     tanggal_mulai: Optional[date] = Query(None),
     tanggal_selesai: Optional[date] = Query(None),
     guru_id: Optional[int] = Query(None),
     status: Optional[str] = Query(None),
+    search: Optional[str] = Query(None, description="Pencarian nama, NIP, atau bidang studi"),
     payload: dict = Depends(allow_admin_guru),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Daftar riwayat presensi pengajar (Admin melihat semua, Guru melihat miliknya sendiri).
+    Daftar riwayat presensi pengajar (Admin melihat semua, Guru melihat miliknya sendiri)
+    dengan dukungan filter rentang waktu (`today`, `this_week`, `this_month`, `this_year`, `all`).
     """
-    role = payload.get("role", "")
+    role = (payload.get("role") or "").lower()
     user_id = int(payload["sub"])
+    period_key, period_label, period_start, period_end = resolve_monitoring_period_bounds(period)
+    effective_tanggal = tanggal or _parse_optional_iso_date(date_param)
+    parsed_status = parse_attendance_status(status)
+    search_clean = _clean_optional_str(search)
 
-    query = select(AbsensiGuru).options(joinedload(AbsensiGuru.guru))
+    query = (
+        select(AbsensiGuru)
+        .join(Guru, AbsensiGuru.guru_id == Guru.id)
+        .options(joinedload(AbsensiGuru.guru))
+    )
 
-    if role == "guru":
+    if role in ("guru", "dewan_guru"):
         guru = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
-        if guru:
-            query = query.where(AbsensiGuru.guru_id == guru.id)
+        if not guru:
+            return {
+                "success": True,
+                "period": period_key,
+                "period_label": period_label,
+                "data": [],
+                "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0},
+            }
+        query = query.where(AbsensiGuru.guru_id == guru.id)
     elif role == "admin":
         if guru_id is not None:
             query = query.where(AbsensiGuru.guru_id == guru_id)
 
-    if tanggal:
-        query = query.where(AbsensiGuru.tanggal == tanggal)
+    if period_start is not None and period_end is not None:
+        query = query.where(AbsensiGuru.tanggal >= period_start, AbsensiGuru.tanggal <= period_end)
+    if effective_tanggal:
+        query = query.where(AbsensiGuru.tanggal == effective_tanggal)
     if tanggal_mulai:
         query = query.where(AbsensiGuru.tanggal >= tanggal_mulai)
     if tanggal_selesai:
         query = query.where(AbsensiGuru.tanggal <= tanggal_selesai)
-    if status:
-        try:
-            query = query.where(AbsensiGuru.status == StatusKehadiran(status.lower()))
-        except ValueError:
-            pass
+    if parsed_status is not None:
+        query = query.where(AbsensiGuru.status == parsed_status)
+    if search_clean:
+        pattern = f"%{search_clean}%"
+        query = query.where(
+            or_(
+                Guru.nama_lengkap.ilike(pattern),
+                Guru.nip.ilike(pattern),
+                Guru.bidang_studi.ilike(pattern),
+            )
+        )
 
     total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar() or 0
-    query = query.order_by(AbsensiGuru.tanggal.desc(), AbsensiGuru.waktu.desc()).offset((page - 1) * per_page).limit(per_page)
+    query = (
+        query.order_by(AbsensiGuru.tanggal.desc(), AbsensiGuru.waktu.desc(), AbsensiGuru.id.desc())
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+    )
     result = await db.execute(query)
     items = result.scalars().all()
 
     data = []
     for a in items:
         resp = AbsensiGuruResponse.model_validate(a)
-        resp.guru_nama = a.guru.nama_lengkap if a.guru else None
+        if a.guru:
+            resp.guru_nama = a.guru.nama_lengkap
+            resp.guru_nip = a.guru.nip
+            resp.bidang_studi = a.guru.bidang_studi
         data.append(resp)
 
     return {
         "success": True,
+        "period": period_key,
+        "period_label": period_label,
+        "start_date": period_start.isoformat() if period_start else None,
+        "end_date": period_end.isoformat() if period_end else None,
         "data": data,
         "pagination": {
             "total": total,

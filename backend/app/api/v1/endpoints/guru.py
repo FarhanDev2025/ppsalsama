@@ -5,7 +5,7 @@ CRUD and filtering for Guru master data with RBAC integration.
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, or_, func
+from sqlalchemy import select, or_, func, delete, update
 from sqlalchemy.orm import joinedload
 from loguru import logger
 
@@ -14,7 +14,7 @@ from app.core.security import allow_admin, allow_admin_guru, allow_all, hash_pas
 from app.models.models import (
     Guru, User, Role, UserStatus, AuditLog, JenisKelamin,
     Jadwal, AbsensiGuru, Perizinan, NilaiSantri, Notifikasi, PrestasiPoin,
-    JenjangPendidikan,
+    JenjangPendidikan, Santri, Wali,
 )
 from app.schemas.schemas import (
     GuruCreateRequest, GuruUpdateRequest, GuruResponse, BaseResponse,
@@ -334,6 +334,12 @@ async def delete_guru(
     user_id = guru.user_id
     admin_id = int(payload["sub"])
 
+    if user_id and user_id == admin_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tidak dapat menghapus akun yang sedang digunakan login",
+        )
+
     # 1. Clean up Jadwal associated with this guru
     await db.execute(delete(Jadwal).where(Jadwal.guru_id == guru_id))
 
@@ -358,15 +364,23 @@ async def delete_guru(
         await db.execute(delete(Perizinan).where(Perizinan.user_id == user_id))
         # Nullify created_by in PrestasiPoin
         await db.execute(update(PrestasiPoin).where(PrestasiPoin.created_by == user_id).values(created_by=None))
+        # Defensive cleanup if user also has Wali or Santri link
+        await db.execute(delete(Wali).where(Wali.user_id == user_id))
+        await db.execute(update(Santri).where(Santri.user_id == user_id).values(user_id=None))
+
+    await db.flush()
 
     # 6. Delete Guru record
     await db.delete(guru)
+    await db.flush()
 
     # 7. Delete linked User record if exists
     if user_id:
         user_obj = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
         if user_obj:
+            db.expire(user_obj)
             await db.delete(user_obj)
+            await db.flush()
 
     # 8. Record audit log for admin caller
     db.add(AuditLog(

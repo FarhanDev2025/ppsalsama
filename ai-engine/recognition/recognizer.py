@@ -97,34 +97,66 @@ class ArcFaceRecognizer:
 
     def extract_embedding_from_crop(self, face_crop: np.ndarray) -> Optional[np.ndarray]:
         """
-        Ekstraksi 512-d embedding langsung dari potongan gambar wajah (crop)
-        dengan me-resize ke ukuran standar ArcFace (112, 112).
-        Sangat berguna untuk proses registrasi foto santri atau cropping hasil YOLO.
+        Ekstraksi 512-d embedding langsung dari potongan gambar wajah (crop):
+        1. Konversi warna mutlak BGR -> RGB (`cv2.cvtColor(face_crop, cv2.COLOR_BGR2RGB)`).
+        2. Penyelarasan dimensi ke `(112, 112)` piksel.
+        3. Konversi ke `float32` dan normalisasi standar InsightFace `(face_rgb - 127.5) / 127.5`.
+        4. Flattening dan normalisasi L2 unit norm.
         """
         if face_crop is None or face_crop.size == 0:
             return None
 
-        # Jika gambar belum berukuran (112, 112), resize
-        if face_crop.shape[:2] != (112, 112):
-            aligned_face = cv2.resize(face_crop, (112, 112), interpolation=cv2.INTER_AREA)
+        # 1. Coba deteksi 5-landmark dengan menambahkan margin di sekitar crop jika resolusi kecil
+        try:
+            fh, fw = face_crop.shape[:2]
+            pad_y, pad_x = int(fh * 0.35), int(fw * 0.35)
+            padded = cv2.copyMakeBorder(
+                face_crop, pad_y, pad_y, pad_x, pad_x, cv2.BORDER_REPLICATE
+            )
+            faces = self.app.get(padded)
+            if faces and len(faces) > 0:
+                faces.sort(
+                    key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]),
+                    reverse=True,
+                )
+                emb = faces[0].normed_embedding
+                if emb is not None:
+                    emb_flat = np.asarray(emb, dtype=np.float32).flatten()
+                    norm = float(np.linalg.norm(emb_flat))
+                    if norm > 1e-8:
+                        return (emb_flat / norm).astype(np.float32)
+        except Exception:
+            pass
+
+        # 2. Konversi warna mutlak BGR ke RGB & resize ke (112, 112)
+        face_rgb = cv2.cvtColor(face_crop, cv2.COLOR_BGR2RGB)
+        if face_rgb.shape[:2] != (112, 112):
+            face_rgb_112 = cv2.resize(face_rgb, (112, 112), interpolation=cv2.INTER_LINEAR)
         else:
-            aligned_face = face_crop
+            face_rgb_112 = face_rgb
+
+        # 3. Konversi ke float32 & normalisasi standar InsightFace: (x - 127.5) / 127.5
+        face_float32 = face_rgb_112.astype(np.float32)
+        face_norm = (face_float32 - 127.5) / 127.5
+        blob = np.transpose(face_norm, (2, 0, 1))[np.newaxis, ...].astype(np.float32)
 
         if self.rec_model is not None:
-            # Gunakan langsung model ArcFace ONNX
-            feat = self.rec_model.get_feat(aligned_face)
-            if feat is not None:
-                # Normalisasi L2 unit norm
-                feat = feat.flatten()
-                norm = np.linalg.norm(feat)
-                if norm > 0:
-                    return (feat / norm).astype(np.float32)
-                return feat.astype(np.float32)
+            try:
+                if hasattr(self.rec_model, "session"):
+                    input_name = self.rec_model.session.get_inputs()[0].name
+                    feat = self.rec_model.session.run(None, {input_name: blob})[0]
+                else:
+                    # get_feat pada InsightFace mengharapkan BGR karena internalnya melakukan swapRB=True
+                    aligned_bgr = cv2.cvtColor(face_rgb_112, cv2.COLOR_RGB2BGR)
+                    feat = self.rec_model.get_feat(aligned_bgr)
 
-        # Fallback: jika rec_model langsung tidak tersedia, gunakan pipeline app.get
-        faces = self.app.get(face_crop)
-        if faces and len(faces) > 0:
-            return faces[0].normed_embedding.astype(np.float32)
+                if feat is not None:
+                    feat_flat = np.asarray(feat, dtype=np.float32).flatten()
+                    norm = float(np.linalg.norm(feat_flat))
+                    if norm > 1e-8:
+                        return (feat_flat / norm).astype(np.float32)
+            except Exception as onnx_err:
+                logger.error(f"Error running ONNX recognition session on 112x112 RGB crop: {onnx_err}")
 
         return None
 

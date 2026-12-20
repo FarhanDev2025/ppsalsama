@@ -22,9 +22,12 @@ import {
   Loader,
   UserPlus,
   Plus,
+  Trash2,
+  CheckCircle2,
 } from 'lucide-react';
 
 import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface UserAkun {
@@ -61,6 +64,7 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; 
 
 // ─── Component ────────────────────────────────────────────────────────────────
 export const UserManajemenPage: React.FC = () => {
+  const { user: currentUser } = useAuth();
   const [users, setUsers] = useState<UserAkun[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(true);
   const [filterRole, setFilterRole] = useState('semua');
@@ -69,6 +73,14 @@ export const UserManajemenPage: React.FC = () => {
   const [selectedUser, setSelectedUser] = useState<UserAkun | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [actionLoading, setActionLoading] = useState<string | number | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<UserAkun | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  const showToast = (type: 'success' | 'error', message: string) => {
+    setToast({ type, message });
+    setTimeout(() => setToast(null), 4000);
+  };
 
   // ── Form Tambah Admin Baru ──
   const [showAddAdminModal, setShowAddAdminModal] = useState(false);
@@ -179,9 +191,10 @@ export const UserManajemenPage: React.FC = () => {
     setActionLoading(userId);
     try {
       await api.put(`/users/${userId}/verify`, { status: 'active' });
+      showToast('success', 'Akun pengguna berhasil disetujui.');
       await fetchUsers();
     } catch (err: any) {
-      alert(err.message || 'Gagal menyetujui akun');
+      showToast('error', err.message || 'Gagal menyetujui akun');
     } finally {
       setActionLoading(null);
     }
@@ -191,9 +204,10 @@ export const UserManajemenPage: React.FC = () => {
     setActionLoading(userId);
     try {
       await api.put(`/users/${userId}/verify`, { status: 'rejected' });
+      showToast('success', 'Akun pengguna berhasil ditolak.');
       await fetchUsers();
     } catch (err: any) {
-      alert(err.message || 'Gagal menolak akun');
+      showToast('error', err.message || 'Gagal menolak akun');
     } finally {
       setActionLoading(null);
     }
@@ -204,10 +218,45 @@ export const UserManajemenPage: React.FC = () => {
     try {
       const nextStatus = user.status === 'active' ? 'suspended' : 'active';
       await api.put(`/users/${user.id}/verify`, { status: nextStatus });
+      showToast(
+        'success',
+        `Status akun ${user.nama_lengkap || user.username} berhasil diubah menjadi ${nextStatus === 'active' ? 'Aktif' : 'Dinonaktifkan'}.`
+      );
       await fetchUsers();
     } catch (err: any) {
-      alert(err.message || 'Gagal mengubah status akun');
+      showToast('error', err.message || 'Gagal mengubah status akun');
     } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || isDeleting) return;
+    const targetId = deleteTarget.id;
+    const targetName = deleteTarget.nama_lengkap || deleteTarget.username;
+    const targetRole = deleteTarget.role;
+
+    setIsDeleting(true);
+    setActionLoading(targetId);
+    try {
+      await api.delete(`/users/${targetId}`);
+      setUsers((prev) => prev.filter((item) => String(item.id) !== String(targetId)));
+      if (selectedUser && String(selectedUser.id) === String(targetId)) {
+        setShowModal(false);
+        setSelectedUser(null);
+      }
+      setDeleteTarget(null);
+      showToast(
+        'success',
+        targetRole === 'guru'
+          ? `Guru ${targetName} berhasil dihapus.`
+          : `Pengguna ${targetName} berhasil dihapus.`
+      );
+      await fetchUsers();
+    } catch (err: any) {
+      showToast('error', err.message || 'Gagal menghapus pengguna');
+    } finally {
+      setIsDeleting(false);
       setActionLoading(null);
     }
   };
@@ -220,6 +269,31 @@ export const UserManajemenPage: React.FC = () => {
 
   return (
     <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+      {/* ── Toast Feedback ──────────────────────────────────────────────── */}
+      {toast && (
+        <div
+          style={{
+            position: 'fixed',
+            top: '20px',
+            right: '24px',
+            zIndex: 9999,
+            backgroundColor: toast.type === 'success' ? 'var(--emerald-800)' : '#dc2626',
+            color: '#ffffff',
+            padding: '12px 20px',
+            borderRadius: 'var(--radius-md)',
+            boxShadow: 'var(--shadow-lg)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            fontSize: '0.90rem',
+            fontWeight: 700,
+          }}
+        >
+          {toast.type === 'success' ? <CheckCircle2 size={18} /> : <XCircle size={18} />}
+          <span>{toast.message}</span>
+        </div>
+      )}
+
       {/* ── Page Header ───────────────────────────────────────────────────── */}
       <div
         style={{
@@ -347,7 +421,8 @@ export const UserManajemenPage: React.FC = () => {
           </div>
           <div style={{ display: 'flex', flexDirection: 'column' }}>
             {pendingUsers.map((u, idx) => {
-              const RoleIcon = ROLE_CONFIG[u.role].icon;
+              const roleCfg = ROLE_CONFIG[u.role] || ROLE_CONFIG.santri;
+              const RoleIcon = roleCfg.icon;
               return (
                 <div
                   key={u.id}
@@ -366,13 +441,13 @@ export const UserManajemenPage: React.FC = () => {
                         width: '38px',
                         height: '38px',
                         borderRadius: '50%',
-                        background: ROLE_CONFIG[u.role].bg,
+                        background: roleCfg.bg,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                       }}
                     >
-                      <RoleIcon size={18} color={ROLE_CONFIG[u.role].color} />
+                      <RoleIcon size={18} color={roleCfg.color} />
                     </div>
                     <div>
                       <div style={{ fontWeight: 700, fontSize: '0.94rem', color: '#78350f', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -487,8 +562,11 @@ export const UserManajemenPage: React.FC = () => {
                 </tr>
               ) : (
                 filteredUsers.map((u) => {
-                const RoleIcon = ROLE_CONFIG[u.role].icon;
-                const StatusIcon = STATUS_CONFIG[u.status].icon;
+                const roleCfg = ROLE_CONFIG[u.role] || ROLE_CONFIG.santri;
+                const statusCfg = STATUS_CONFIG[u.status] || STATUS_CONFIG.active;
+                const RoleIcon = roleCfg.icon;
+                const StatusIcon = statusCfg.icon;
+                const isSelf = currentUser?.id !== undefined && String(u.id) === String(currentUser.id);
                 return (
                   <tr key={u.id}>
                     <td>
@@ -524,14 +602,14 @@ export const UserManajemenPage: React.FC = () => {
                           gap: '5px',
                           padding: '3px 10px',
                           borderRadius: 'var(--radius-full)',
-                          background: ROLE_CONFIG[u.role].bg,
-                          color: ROLE_CONFIG[u.role].color,
+                          background: roleCfg.bg,
+                          color: roleCfg.color,
                           fontSize: '0.76rem',
                           fontWeight: 700,
                         }}
                       >
                         <RoleIcon size={12} />
-                        {ROLE_CONFIG[u.role].label}
+                        {roleCfg.label}
                       </span>
                     </td>
                     <td>
@@ -542,14 +620,14 @@ export const UserManajemenPage: React.FC = () => {
                           gap: '5px',
                           padding: '3px 10px',
                           borderRadius: 'var(--radius-full)',
-                          background: STATUS_CONFIG[u.status].bg,
-                          color: STATUS_CONFIG[u.status].color,
+                          background: statusCfg.bg,
+                          color: statusCfg.color,
                           fontSize: '0.76rem',
                           fontWeight: 700,
                         }}
                       >
                         <StatusIcon size={12} />
-                        {STATUS_CONFIG[u.status].label}
+                        {statusCfg.label}
                       </span>
                     </td>
                     <td style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
@@ -610,6 +688,22 @@ export const UserManajemenPage: React.FC = () => {
                             ) : (
                               <Unlock size={14} />
                             )}
+                          </button>
+                        )}
+                        {!isSelf && (
+                          <button
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => setDeleteTarget(u)}
+                            disabled={actionLoading === u.id || isDeleting}
+                            title={u.role === 'guru' ? 'Hapus Guru' : 'Hapus Pengguna'}
+                            style={{
+                              padding: '5px 8px',
+                              color: '#dc2626',
+                              borderColor: '#fecaca',
+                              background: '#fff5f5',
+                            }}
+                          >
+                            <Trash2 size={14} />
                           </button>
                         )}
                       </div>
@@ -706,11 +800,11 @@ export const UserManajemenPage: React.FC = () => {
                   <div style={{ fontWeight: 800, fontSize: '1.05rem', color: 'var(--text-main)' }}>{selectedUser.nama_lengkap || selectedUser.username}</div>
                   <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>{selectedUser.email}</div>
                   <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
-                    <span style={{ padding: '2px 8px', borderRadius: 'var(--radius-full)', background: ROLE_CONFIG[selectedUser.role].bg, color: ROLE_CONFIG[selectedUser.role].color, fontSize: '0.72rem', fontWeight: 700 }}>
-                      {ROLE_CONFIG[selectedUser.role].label}
+                    <span style={{ padding: '2px 8px', borderRadius: 'var(--radius-full)', background: (ROLE_CONFIG[selectedUser.role] || ROLE_CONFIG.santri).bg, color: (ROLE_CONFIG[selectedUser.role] || ROLE_CONFIG.santri).color, fontSize: '0.72rem', fontWeight: 700 }}>
+                      {(ROLE_CONFIG[selectedUser.role] || ROLE_CONFIG.santri).label}
                     </span>
-                    <span style={{ padding: '2px 8px', borderRadius: 'var(--radius-full)', background: STATUS_CONFIG[selectedUser.status].bg, color: STATUS_CONFIG[selectedUser.status].color, fontSize: '0.72rem', fontWeight: 700 }}>
-                      {STATUS_CONFIG[selectedUser.status].label}
+                    <span style={{ padding: '2px 8px', borderRadius: 'var(--radius-full)', background: (STATUS_CONFIG[selectedUser.status] || STATUS_CONFIG.active).bg, color: (STATUS_CONFIG[selectedUser.status] || STATUS_CONFIG.active).color, fontSize: '0.72rem', fontWeight: 700 }}>
+                      {(STATUS_CONFIG[selectedUser.status] || STATUS_CONFIG.active).label}
                     </span>
                   </div>
                 </div>
@@ -745,6 +839,71 @@ export const UserManajemenPage: React.FC = () => {
                 {selectedUser.status === 'active' ? <Lock size={14} /> : <Unlock size={14} />}
                 {selectedUser.status === 'active' ? 'Nonaktifkan' : 'Aktifkan Kembali'}
               </button>
+              {(currentUser?.id === undefined || String(selectedUser.id) !== String(currentUser.id)) && (
+                <button
+                  className="btn btn-sm btn-danger"
+                  onClick={() => setDeleteTarget(selectedUser)}
+                  style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <Trash2 size={14} />
+                  Hapus Akun
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal Konfirmasi Hapus Pengguna / Guru ─────────────────────────── */}
+      {deleteTarget && (
+        <div className="modal-overlay" onClick={() => !isDeleting && setDeleteTarget(null)}>
+          <div className="modal-container" style={{ maxWidth: '440px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-body" style={{ textAlign: 'center', padding: '32px 24px' }}>
+              <div
+                style={{
+                  width: '56px',
+                  height: '56px',
+                  borderRadius: '50%',
+                  backgroundColor: '#fee2e2',
+                  color: '#dc2626',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  margin: '0 auto 16px',
+                }}
+              >
+                <AlertTriangle size={28} />
+              </div>
+              <h4 style={{ fontSize: '1.20rem', fontWeight: 800, color: 'var(--text-main)', marginBottom: '8px' }}>
+                {deleteTarget.role === 'guru' ? 'Hapus Data Guru?' : 'Hapus Akun Pengguna?'}
+              </h4>
+              <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '20px' }}>
+                Apakah Anda yakin ingin menghapus {deleteTarget.role === 'guru' ? 'guru' : 'pengguna'}{' '}
+                <strong>{deleteTarget.nama_lengkap || deleteTarget.username}</strong>?{' '}
+                {deleteTarget.role === 'guru'
+                  ? 'Profil guru, jadwal mengajar, dan riwayat absensi terkait akan ikut dihapus permanen.'
+                  : 'Seluruh data profil dan riwayat terkait akun ini akan ikut dihapus permanen.'}
+              </p>
+              <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(null)}
+                  disabled={isDeleting}
+                  className="btn btn-secondary"
+                  style={{ flex: 1 }}
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDelete}
+                  disabled={isDeleting}
+                  className="btn btn-danger"
+                  style={{ flex: 1 }}
+                >
+                  {isDeleting ? 'Menghapus...' : 'Ya, Hapus'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

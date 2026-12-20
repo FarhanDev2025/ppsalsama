@@ -30,6 +30,12 @@ Pillow>=10.4.0
 pytz>=2024.1
 numpy>=1.26.0
 
+# === Computer Vision & AI Inference ===
+opencv-python>=4.10.0
+ultralytics>=8.3.0
+torch>=2.2.0
+torchvision>=0.17.0
+
 # === Logging ===
 loguru>=0.7.2
 

@@ -20,14 +20,10 @@ DEFAULT_ROLES = [
     {"nama": "wali", "deskripsi": "Wali Santri / Orang Tua"},
 ]
 
-DEFAULT_JENJANG = [
-    {"kode": "SMK", "nama": "Sekolah Menengah Kejuruan (SMK)", "urutan": 1, "keterangan": "Pendidikan Vokasi & Kejuruan Pesantren"},
-    {"kode": "MA", "nama": "Madrasah Aliyah (MA)", "urutan": 2, "keterangan": "Pendidikan Menengah Atas Berbasis Keagamaan"},
-    {"kode": "SMA", "nama": "Sekolah Menengah Atas (SMA)", "urutan": 3, "keterangan": "Pendidikan Menengah Atas Umum"},
-    {"kode": "MTs", "nama": "Madrasah Tsanawiyah (MTs)", "urutan": 4, "keterangan": "Pendidikan Menengah Pertama Berbasis Keagamaan"},
-    {"kode": "SMP", "nama": "Sekolah Menengah Pertama (SMP)", "urutan": 5, "keterangan": "Pendidikan Menengah Pertama Umum"},
-    {"kode": "SD/MI", "nama": "Madrasah Ibtidaiyah / SD (SD/MI)", "urutan": 6, "keterangan": "Pendidikan Tingkat Dasar"},
-]
+# DEFAULT_JENJANG dinonaktifkan total (Clean Slate Mode).
+# Seluruh tabel master (Jenjang/Tingkat, Kelas, Mapel) dibiarkan 100% KOSONG
+# sampai Pengguna membuatnya secara mandiri lewat Web Dashboard atau Mobile App.
+DEFAULT_JENJANG = []
 
 
 def print_admin_banner(host: str = "0.0.0.0", port: int = 8000, local_ip: str = "10.26.158.57"):
@@ -36,22 +32,45 @@ def print_admin_banner(host: str = "0.0.0.0", port: int = 8000, local_ip: str = 
 
 
 async def seed_default_data():
-    """Ensure standard roles & jenjang pendidikan exist."""
+    """
+    Pastikan role sistem RBAC terdaftar, dan bersihkan 'ghost data'
+    jenjang bawaan seeder lama agar database 100% bersih untuk pengguna.
+    """
     async with async_session() as session:
-        # 1. Ensure Roles (master role standar sistem)
+        # 1. Pastikan Role RBAC dasar ada (wajib untuk autentikasi sistem)
         for role_data in DEFAULT_ROLES:
             res = await session.execute(select(Role).where(Role.nama == role_data["nama"]))
             if not res.scalar_one_or_none():
                 session.add(Role(**role_data))
 
-        # 2. Ensure Jenjang Pendidikan
-        for j_data in DEFAULT_JENJANG:
-            res = await session.execute(select(JenjangPendidikan).where(JenjangPendidikan.kode == j_data["kode"]))
-            if not res.scalar_one_or_none():
-                session.add(JenjangPendidikan(**j_data))
+        # 2. PEMBERSIHAN GHOST DATA JENJANG BAWAAN LAMA
+        # Menghapus data bawaan lama (SMK, MA, SMA, MTs, SMP, SD/MI) secara aman
+        try:
+            from app.models.models import Kelas, Santri, Guru
+            from sqlalchemy import update, delete
 
-        await session.commit()
-        logger.info("✅ Master roles & Jenjang verified.")
+            ghost_codes = ["SMK", "MA", "SMA", "MTs", "SMP", "SD/MI"]
+            ghost_res = await session.execute(
+                select(JenjangPendidikan.id).where(JenjangPendidikan.kode.in_(ghost_codes))
+            )
+            ghost_ids = [r[0] for r in ghost_res.fetchall()]
+
+            if ghost_ids:
+                logger.info(f"🧹 Membersihkan {len(ghost_ids)} ghost data jenjang bawaan lama: {ghost_codes}")
+                # Nullify relasi di kelas, santri, dan guru sebelum hapus agar tidak melanggar foreign key
+                await session.execute(update(Kelas).where(Kelas.jenjang_id.in_(ghost_ids)).values(jenjang_id=None))
+                await session.execute(update(Santri).where(Santri.jenjang_id.in_(ghost_ids)).values(jenjang_id=None))
+                await session.execute(update(Guru).where(Guru.jenjang_id.in_(ghost_ids)).values(jenjang_id=None))
+                await session.execute(delete(JenjangPendidikan).where(JenjangPendidikan.id.in_(ghost_ids)))
+                await session.commit()
+                logger.info("✅ Pembersihan ghost data jenjang berhasil.")
+            else:
+                await session.commit()
+        except Exception as e:
+            logger.warning(f"Catatan pembersihan ghost jenjang: {e}")
+            await session.commit()
+
+        logger.info("✅ Master roles verified. Master Jenjang & Kelas 100% bersih untuk input pengguna.")
 
         # 2. Injeksi Akun Demo (admin@pesantren.id) dinonaktifkan total
         # Autentikasi dan pembuatan akun wajib 100% lewat pendaftaran/API nyata.

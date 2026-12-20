@@ -11,7 +11,7 @@ import {
   RefreshCw,
   Clock,
 } from 'lucide-react';
-import { api, getApiBaseUrl } from '../services/api';
+import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 
 export const PresensiSantriPage: React.FC = () => {
@@ -155,16 +155,29 @@ export const PresensiSantriPage: React.FC = () => {
           <button onClick={fetchPresensi} className="btn btn-secondary btn-sm" title="Muat Ulang">
             <RefreshCw size={15} />
           </button>
-          <a
-            href={`${getApiBaseUrl()}/laporan/export?filter_tipe=harian`}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const { blob, filename } = await api.downloadBlob('/reports/export?period=harian&role=santri&format=csv');
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = filename || `Rekap_Presensi_SANTRI_HARIAN_${new Date().toISOString().slice(0, 10)}.csv`;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(url);
+              } catch (err) {
+                console.error('Gagal mengunduh CSV:', err);
+              }
+            }}
             className="btn btn-outline"
             style={{ padding: '8px 16px', display: 'flex', alignItems: 'center', gap: '6px' }}
           >
             <Download size={16} />
             <span>Ekspor CSV</span>
-          </a>
+          </button>
           {(isAdmin || isGuru) && (
             <button
               onClick={() => {

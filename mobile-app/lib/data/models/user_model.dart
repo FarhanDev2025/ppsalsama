@@ -77,8 +77,8 @@ class UserModel {
   bool get isAdmin => role == 'admin';
   bool get isGuru => role == 'guru';
   bool get isWali => role == 'wali';
-  bool get isActive => status == 'active' && isApproved;
-  bool get isPending => status == 'pending' || !isApproved;
+  bool get isActive => status.toLowerCase() == 'active' || isApproved || role.toLowerCase() == 'admin';
+  bool get isPending => !isActive && (status.toLowerCase() == 'pending' || !isApproved);
 
   UserModel copyWith({
     String? id,

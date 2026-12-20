@@ -5,20 +5,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import '../../../core/network/dio_client.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/providers/presensi_provider.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/hijri_date_helper.dart';
 import '../../ai_assistant/ai_assistant_page.dart';
 import '../../auth/login_page.dart';
-import '../../guru/jadwal_page.dart';
 import '../../notifikasi/notifikasi_page.dart';
-import '../../perizinan/perizinan_page.dart';
 import '../../prestasi/prestasi_poin_page.dart';
 import '../../profile/account_settings_page.dart';
 import '../../santri/teman_guru_page.dart';
 import '../widgets/drill_down_stats_sheet.dart';
+import '../widgets/rekap_absensi_global_card.dart';
 
 class SantriBerandaView extends StatefulWidget {
   final VoidCallback? onOpenPresensiTab;
@@ -39,12 +37,6 @@ class SantriBerandaView extends StatefulWidget {
 class _SantriBerandaViewState extends State<SantriBerandaView> {
   late Timer _clockTimer;
   DateTime _now = DateTime.now();
-  int _hadirBulanIni = 0;
-  int _izinBulanIni = 0;
-  int _sisaCuti = 0;
-  double _persenHadir = 0.0;
-  double _persenIzin = 0.0;
-  double _persenCuti = 0.0;
 
   @override
   void initState() {
@@ -52,28 +44,21 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
-    _fetchStats();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _fetchStats();
+    });
   }
 
   Future<void> _fetchStats() async {
-    try {
-      final dio = DioClient();
-      final res = await dio.get('/dashboard/stats');
-      if (res.data != null && mounted) {
-        final d = res.data;
-        final totalSantri = ((d['total_santri'] ?? 0) as num).toInt();
-        final hadir = ((d['santri_hadir_hari_ini'] ?? d['santri_hadir'] ?? 0) as num).toInt();
-        final izin = ((d['izin_pending'] ?? 0) as num).toInt();
-        setState(() {
-          _hadirBulanIni = hadir;
-          _izinBulanIni = izin;
-          _persenHadir = totalSantri > 0 ? (hadir / totalSantri).clamp(0.0, 1.0) : 0.0;
-          _persenIzin = totalSantri > 0 ? (izin / totalSantri).clamp(0.0, 1.0) : 0.0;
-        });
-      }
-    } catch (_) {
-      // Default tetap 0 jika belum ada data di database
-    }
+    if (!mounted) return;
+    await context.read<PresensiProvider>().fetchAdminSummary();
+  }
+
+  static int _asInt(dynamic value) {
+    if (value == null) return 0;
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse(value.toString()) ?? 0;
   }
 
   @override
@@ -129,11 +114,16 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
   @override
   Widget build(BuildContext context) {
     final user = context.watch<AuthProvider>().currentUser;
+    final adminSummary = context.watch<PresensiProvider>().adminSummary;
+    final hadirBulanIni = _asInt(adminSummary?['santri_hadir_hari_ini'] ?? adminSummary?['santri_hadir']);
     final santriName = user?.displayName ?? user?.username ?? 'Santri';
     final timeStr = DateFormat('HH.mm.ss').format(_now);
     final fullDateStr = HijriDateHelper.formatFullHeader(_now);
 
-    return SingleChildScrollView(
+    return RefreshIndicator(
+      onRefresh: _fetchStats,
+      color: AppColors.emerald700,
+      child: SingleChildScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
       child: Column(
         children: [
@@ -251,7 +241,7 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
                         // Notification Bell with Badge
                         Consumer<PresensiProvider>(
                           builder: (context, presensiProvider, _) {
-                            final notifCount = presensiProvider.notifikasiCount;
+                            final notifCount = presensiProvider.unreadNotifCount;
                             return Stack(
                               clipBehavior: Clip.none,
                               children: [
@@ -363,7 +353,7 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
                             icon: Icons.camera_alt_outlined,
                             iconColor: const Color(0xFF16A34A),
                             label: 'Terekam AI',
-                            value: _hadirBulanIni > 0 ? '06.30' : '-',
+                            value: hadirBulanIni > 0 ? '06.30' : '-',
                           ),
                         ),
                       ),
@@ -373,7 +363,7 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
                         child: InkWell(
                           onTap: () => DrillDownStatsSheet.show(context, DrillDownType.rekapHadir),
                           borderRadius: BorderRadius.circular(12),
-                          child: _buildFloatingCenterStat('Total KBM', _hadirBulanIni > 0 ? '07' : '00', 'JAM', _hadirBulanIni > 0 ? '00' : '00', 'MENIT'),
+                          child: _buildFloatingCenterStat('Total KBM', hadirBulanIni > 0 ? '07' : '00', 'JAM', '00', 'MENIT'),
                         ),
                       ),
                       Container(width: 1, height: 32, color: const Color(0xFFE2E8F0)),
@@ -386,7 +376,7 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
                             icon: Icons.schedule,
                             iconColor: const Color(0xFF3B82F6),
                             label: 'Kepulangan',
-                            value: _hadirBulanIni > 0 ? '16.00' : '-',
+                            value: hadirBulanIni > 0 ? '16.00' : '-',
                           ),
                         ),
                       ),
@@ -399,52 +389,11 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
 
           const SizedBox(height: 44),
 
-          // ── Kartu Rekap Kehadiran Santri Bulan Ini (3 Lingkaran Progress Interaktif) ──
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x06000000), blurRadius: 12, offset: Offset(0, 4)),
-                ],
-              ),
-              child: Column(
-                children: [
-                  const Text(
-                    'Rekap Absensi Bulan Ini',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: AppColors.textMain),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      // Hadir (Clickable)
-                      InkWell(
-                        onTap: () => DrillDownStatsSheet.show(context, DrillDownType.rekapHadir),
-                        borderRadius: BorderRadius.circular(50),
-                        child: _buildProgressRing('HADIR', '$_hadirBulanIni', _persenHadir, const Color(0xFF16A34A)),
-                      ),
-                      // Izin (Clickable)
-                      InkWell(
-                        onTap: () => DrillDownStatsSheet.show(context, DrillDownType.rekapIzin),
-                        borderRadius: BorderRadius.circular(50),
-                        child: _buildProgressRing('IZIN', '$_izinBulanIni', _persenIzin, const Color(0xFFD97706)),
-                      ),
-                      // Sisa Cuti / Dispensasi (Clickable)
-                      InkWell(
-                        onTap: () => DrillDownStatsSheet.show(context, DrillDownType.rekapAlfa),
-                        borderRadius: BorderRadius.circular(50),
-                        child: _buildProgressRing('SISA CUTI', '$_sisaCuti', _persenCuti, const Color(0xFF3B82F6)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
+          // ── Kartu Rekap Kehadiran Santri Dinamis & Interaktif (4 Kategori + Filter Periode) ──
+          RekapAbsensiGlobalCard(
+            title: 'Rekap Absensi Saya',
+            showPendingIzinBadge: false,
+            onAfterDrillDown: _fetchStats,
           ),
 
           const SizedBox(height: 20),
@@ -462,7 +411,7 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
           ),
           const SizedBox(height: 12),
 
-          // ── 5 Grid Menu Sesuai KBM Pesantren (Tanpa Duplikasi Izin) ──
+          // ── 3 Grid Menu Sesuai KBM Santri (Navigasi Unik Tanpa Duplikasi Tab Bawah) ──
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: GridView(
@@ -495,27 +444,7 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
                     );
                   },
                 ),
-                // 3. Jadwal KBM Pelajaran
-                _buildGridMenuItem(
-                  icon: Icons.calendar_month_outlined,
-                  label: 'Jadwal KBM\nPelajaran',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const JadwalPage(showBackButton: true)),
-                    );
-                  },
-                ),
-                // 4. Surat Izin / Sakit
-                _buildGridMenuItem(
-                  icon: Icons.assignment_outlined,
-                  label: 'Surat Izin\n/ Sakit',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const PerizinanPage(showBackButton: true)),
-                    );
-                  },
-                ),
-                // 5. Asisten AI
+                // 3. Asisten AI Santri
                 _buildGridMenuItem(
                   icon: Icons.auto_awesome,
                   label: 'Asisten AI\nSantri',
@@ -532,6 +461,7 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
 
           const SizedBox(height: 24),
         ],
+      ),
       ),
     );
   }
@@ -593,38 +523,6 @@ class _SantriBerandaViewState extends State<SantriBerandaView> {
               Text(unit2, style: const TextStyle(fontSize: 9, fontWeight: FontWeight.bold, color: AppColors.textSec)),
             ],
           ),
-        ),
-      ],
-    );
-  }
-
-  // ── Circular Progress Ring ──
-  Widget _buildProgressRing(String label, String count, double percent, Color color) {
-    return Column(
-      children: [
-        Text(
-          label,
-          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.textMain),
-        ),
-        const SizedBox(height: 8),
-        Stack(
-          alignment: Alignment.center,
-          children: [
-            SizedBox(
-              width: 60,
-              height: 60,
-              child: CircularProgressIndicator(
-                value: percent,
-                strokeWidth: 4.5,
-                backgroundColor: color.withOpacity(0.12),
-                valueColor: AlwaysStoppedAnimation<Color>(color),
-              ),
-            ),
-            Text(
-              count,
-              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: color),
-            ),
-          ],
         ),
       ],
     );

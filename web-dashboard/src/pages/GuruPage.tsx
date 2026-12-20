@@ -64,6 +64,7 @@ export const GuruPage: React.FC = () => {
   const [deleteId, setDeleteId] = useState<number | null>(null);
   const [deleteName, setDeleteName] = useState<string>('');
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // Toast feedback
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -207,8 +208,9 @@ export const GuruPage: React.FC = () => {
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteId) return;
+    if (!deleteId || isDeleting) return;
     try {
+      setIsDeleting(true);
       await api.delete(`/guru/${deleteId}`);
       setGuruList((prev) => prev.filter((g) => g.id !== deleteId));
       showToast('success', `Data asatidz ${deleteName} berhasil dihapus.`);
@@ -217,6 +219,8 @@ export const GuruPage: React.FC = () => {
       await fetchGuru();
     } catch (err: any) {
       showToast('error', err.message || 'Gagal menghapus data pengajar.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -461,7 +465,7 @@ export const GuruPage: React.FC = () => {
                             fontSize: '0.85rem',
                           }}
                         >
-                          {g.nama_lengkap.charAt(0).toUpperCase()}
+                          {(String(g?.nama_lengkap || 'G').charAt(0).toUpperCase()) || 'G'}
                         </div>
                         <div>
                           <div style={{ fontWeight: 700, color: 'var(--text-main)' }}>{g.nama_lengkap}</div>
@@ -738,8 +742,8 @@ export const GuruPage: React.FC = () => {
 
       {/* Modal Konfirmasi Hapus */}
       {showDeleteModal && (
-        <div className="modal-overlay">
-          <div className="modal-container" style={{ maxWidth: '440px' }}>
+        <div className="modal-overlay" onClick={() => !isDeleting && setShowDeleteModal(false)}>
+          <div className="modal-container" style={{ maxWidth: '440px' }} onClick={(e) => e.stopPropagation()}>
             <div className="modal-body" style={{ textAlign: 'center', padding: '32px 24px' }}>
               <div
                 style={{
@@ -760,12 +764,13 @@ export const GuruPage: React.FC = () => {
                 Hapus Data Pengajar?
               </h4>
               <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '20px' }}>
-                Anda yakin ingin menghapus data pengajar <strong>{deleteName}</strong>? Jadwal mengajar terkait asatidz ini akan terpengaruh.
+                Apakah Anda yakin ingin menghapus guru <strong>{deleteName}</strong>? Jadwal mengajar dan riwayat absensi terkait asatidz ini akan ikut terhapus.
               </p>
               <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
                 <button
                   type="button"
                   onClick={() => setShowDeleteModal(false)}
+                  disabled={isDeleting}
                   className="btn btn-secondary"
                   style={{ flex: 1 }}
                 >
@@ -774,10 +779,11 @@ export const GuruPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleConfirmDelete}
+                  disabled={isDeleting}
                   className="btn btn-danger"
                   style={{ flex: 1 }}
                 >
-                  Ya, Hapus
+                  {isDeleting ? 'Menghapus...' : 'Ya, Hapus'}
                 </button>
               </div>
             </div>

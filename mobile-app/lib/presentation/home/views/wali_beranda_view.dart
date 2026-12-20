@@ -5,7 +5,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import '../../../core/network/dio_client.dart';
 import '../../../core/providers/auth_provider.dart';
 import '../../../core/providers/presensi_provider.dart';
 import '../../../core/theme/app_theme.dart';
@@ -20,6 +19,7 @@ import '../../prestasi/prestasi_poin_page.dart';
 import '../../profile/account_settings_page.dart';
 import '../../santri/teman_guru_page.dart';
 import '../widgets/drill_down_stats_sheet.dart';
+import '../widgets/rekap_absensi_global_card.dart';
 
 class WaliBerandaView extends StatefulWidget {
   final VoidCallback? onOpenPantauTab;
@@ -40,12 +40,6 @@ class WaliBerandaView extends StatefulWidget {
 class _WaliBerandaViewState extends State<WaliBerandaView> {
   late Timer _clockTimer;
   DateTime _now = DateTime.now();
-  int _hadirBulanIni = 0;
-  int _izinBulanIni = 0;
-  int _alfaBulanIni = 0;
-  double _persenHadir = 0.0;
-  double _persenIzin = 0.0;
-  double _persenAlfa = 0.0;
 
   @override
   void initState() {
@@ -53,28 +47,21 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _now = DateTime.now());
     });
-    _fetchStats();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _fetchStats();
+    });
   }
 
   Future<void> _fetchStats() async {
-    try {
-      final dio = DioClient();
-      final res = await dio.get('/dashboard/stats');
-      if (res.data != null && mounted) {
-        final d = res.data;
-        final totalSantri = ((d['total_santri'] ?? 0) as num).toInt();
-        final hadir = ((d['santri_hadir_hari_ini'] ?? d['santri_hadir'] ?? 0) as num).toInt();
-        final izin = ((d['izin_pending'] ?? 0) as num).toInt();
-        setState(() {
-          _hadirBulanIni = hadir;
-          _izinBulanIni = izin;
-          _persenHadir = totalSantri > 0 ? (hadir / totalSantri).clamp(0.0, 1.0) : 0.0;
-          _persenIzin = totalSantri > 0 ? (izin / totalSantri).clamp(0.0, 1.0) : 0.0;
-        });
-      }
-    } catch (_) {
-      // Default tetap 0 jika belum ada data di database
-    }
+    if (!mounted) return;
+    await context.read<PresensiProvider>().fetchAdminSummary();
+  }
+
+  static int _asInt(dynamic value) {
+    if (value == null) return 0;
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return int.tryParse(value.toString()) ?? 0;
   }
 
   @override
@@ -130,11 +117,16 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
   @override
   Widget build(BuildContext context) {
     final user = context.watch<AuthProvider>().currentUser;
+    final adminSummary = context.watch<PresensiProvider>().adminSummary;
+    final hadirHariIni = _asInt(adminSummary?['santri_hadir_hari_ini'] ?? adminSummary?['santri_hadir']);
     final waliName = user?.displayName ?? 'Wali Santri';
     final timeStr = DateFormat('HH.mm.ss').format(_now);
     final fullDateStr = HijriDateHelper.formatFullHeader(_now);
 
-    return SingleChildScrollView(
+    return RefreshIndicator(
+      onRefresh: _fetchStats,
+      color: AppColors.emerald700,
+      child: SingleChildScrollView(
       physics: const AlwaysScrollableScrollPhysics(),
       child: Column(
         children: [
@@ -252,7 +244,7 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
                         // Notification Bell with Badge
                         Consumer<PresensiProvider>(
                           builder: (context, presensiProvider, _) {
-                            final notifCount = presensiProvider.notifikasiCount;
+                            final notifCount = presensiProvider.unreadNotifCount;
                             return Stack(
                               clipBehavior: Clip.none,
                               children: [
@@ -362,9 +354,9 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
                           borderRadius: BorderRadius.circular(12),
                           child: _buildFloatingStatItem(
                             icon: Icons.check_circle_rounded,
-                            iconColor: _hadirBulanIni > 0 ? const Color(0xFF16A34A) : AppColors.textSec,
+                            iconColor: hadirHariIni > 0 ? const Color(0xFF16A34A) : AppColors.textSec,
                             label: 'Status Hadir',
-                            value: _hadirBulanIni > 0 ? 'Hadir' : 'Belum Absen',
+                            value: hadirHariIni > 0 ? 'Hadir' : 'Belum Absen',
                           ),
                         ),
                       ),
@@ -374,7 +366,7 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
                         child: InkWell(
                           onTap: () => DrillDownStatsSheet.show(context, DrillDownType.santriHadir),
                           borderRadius: BorderRadius.circular(12),
-                          child: _buildFloatingCenterStat('Presensi AI', _hadirBulanIni > 0 ? '07' : '00', 'STATUS', _hadirBulanIni > 0 ? '30' : '00', 'WIB'),
+                          child: _buildFloatingCenterStat('Presensi AI', hadirHariIni > 0 ? '07' : '00', 'STATUS', hadirHariIni > 0 ? '30' : '00', 'WIB'),
                         ),
                       ),
                       Container(width: 1, height: 32, color: const Color(0xFFE2E8F0)),
@@ -400,52 +392,11 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
 
           const SizedBox(height: 44),
 
-          // ── Kartu Rekap Kehadiran Anak Bulan Ini (3 Lingkaran Progress Interaktif) ──
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x06000000), blurRadius: 12, offset: Offset(0, 4)),
-                ],
-              ),
-              child: Column(
-                children: [
-                  const Text(
-                    'Rekap Absensi Anak Bulan Ini',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: AppColors.textMain),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceAround,
-                    children: [
-                      // Hadir (Clickable)
-                      InkWell(
-                        onTap: () => DrillDownStatsSheet.show(context, DrillDownType.rekapHadir),
-                        borderRadius: BorderRadius.circular(50),
-                        child: _buildProgressRing('HADIR', '$_hadirBulanIni', _persenHadir, const Color(0xFF16A34A)),
-                      ),
-                      // Izin (Clickable)
-                      InkWell(
-                        onTap: () => DrillDownStatsSheet.show(context, DrillDownType.rekapIzin),
-                        borderRadius: BorderRadius.circular(50),
-                        child: _buildProgressRing('IZIN', '$_izinBulanIni', _persenIzin, const Color(0xFFD97706)),
-                      ),
-                      // Alfa / Sakit (Clickable)
-                      InkWell(
-                        onTap: () => DrillDownStatsSheet.show(context, DrillDownType.rekapAlfa),
-                        borderRadius: BorderRadius.circular(50),
-                        child: _buildProgressRing('ALFA/SAKIT', '$_alfaBulanIni', _persenAlfa, const Color(0xFF3B82F6)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
+          // ── Kartu Rekap Kehadiran Anak Dinamis & Interaktif (4 Kategori + Filter Periode) ──
+          RekapAbsensiGlobalCard(
+            title: 'Rekap Absensi Anak',
+            showPendingIzinBadge: false,
+            onAfterDrillDown: _fetchStats,
           ),
 
           const SizedBox(height: 20),
@@ -564,6 +515,7 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
           const SizedBox(height: 24),
         ],
       ),
+      ),
     );
   }
 
@@ -624,38 +576,6 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
               Text(unit2, style: const TextStyle(fontSize: 8.5, fontWeight: FontWeight.bold, color: AppColors.textSec)),
             ],
           ),
-        ),
-      ],
-    );
-  }
-
-  // ── Circular Progress Ring ──
-  Widget _buildProgressRing(String label, String count, double percent, Color color) {
-    return Column(
-      children: [
-        Text(
-          label,
-          style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.textMain),
-        ),
-        const SizedBox(height: 8),
-        Stack(
-          alignment: Alignment.center,
-          children: [
-            SizedBox(
-              width: 60,
-              height: 60,
-              child: CircularProgressIndicator(
-                value: percent,
-                strokeWidth: 4.5,
-                backgroundColor: color.withOpacity(0.12),
-                valueColor: AlwaysStoppedAnimation<Color>(color),
-              ),
-            ),
-            Text(
-              count,
-              style: TextStyle(fontWeight: FontWeight.w900, fontSize: 15, color: color),
-            ),
-          ],
         ),
       ],
     );

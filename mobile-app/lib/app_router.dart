@@ -3,6 +3,7 @@
 
 import 'package:flutter/material.dart';
 import 'core/constants/app_constants.dart';
+import 'presentation/academic/academic_grades_page.dart';
 import 'presentation/admin/admin_approval_page.dart';
 import 'presentation/admin/admin_audit_log_page.dart';
 import 'presentation/admin/admin_camera_page.dart';
@@ -11,9 +12,11 @@ import 'presentation/ai_assistant/ai_assistant_page.dart';
 import 'presentation/auth/login_page.dart';
 import 'presentation/auth/pending_screen.dart';
 import 'presentation/auth/register_page.dart';
+import 'presentation/cctv/cctv_monitoring_page.dart';
 import 'presentation/crud/guru_crud_page.dart';
 import 'presentation/crud/kelas_crud_page.dart';
 import 'presentation/crud/santri_crud_page.dart';
+import 'presentation/face/face_enrollment_hub_page.dart';
 import 'presentation/face/face_enrollment_mobile_page.dart';
 import 'presentation/guru/guru_notifikasi_page.dart';
 import 'presentation/guru/guru_profile_page.dart';
@@ -28,6 +31,8 @@ import 'presentation/wali/wali_profile_page.dart';
 class AppRouter {
   AppRouter._();
 
+  static final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+
   static const String routeLogin = '/login';
   static const String routeRegister = '/register';
   static const String routePending = '/pending';
@@ -41,6 +46,7 @@ class AppRouter {
   static const String routeAdmin = '/admin';
   static const String routeAdminApproval = '/admin/approval';
   static const String routeAdminKamera = '/admin/kamera';
+  static const String routeCctvLive = '/cctv/live';
   static const String routeAdminAuditLog = '/admin/audit-log';
   static const String routeAdminSettings = '/admin/settings';
   static const String routeAIAssistant = '/ai-assistant';
@@ -53,6 +59,7 @@ class AppRouter {
   static const String routeKelasKamar = '/kelas';
   static const String routePerizinan = '/perizinan';
   static const String routePrestasiPoin = '/prestasi-poin';
+  static const String routeAcademicGrades = '/academic-grades';
   static const String routeLaporan = '/laporan';
   static const String routeFaceEnrollment = '/face-enrollment';
   static const String routeKalender = '/kalender';
@@ -75,6 +82,7 @@ class AppRouter {
         // Sub-pages
         routeAdminApproval: (context) => const AdminApprovalPage(),
         routeAdminKamera: (context) => const AdminCameraPage(),
+        routeCctvLive: (context) => const CctvMonitoringPage(),
         routeAdminAuditLog: (context) => const AdminAuditLogPage(),
         routeAdminSettings: (context) => const AdminSettingsPage(),
         routeAIAssistant: (context) => const AIAssistantPage(),
@@ -86,8 +94,9 @@ class AppRouter {
         routeKelas: (context) => const KelasCrudPage(),
         routePerizinan: (context) => const PerizinanPage(),
         routePrestasiPoin: (context) => const PrestasiPoinPage(),
+        routeAcademicGrades: (context) => const AcademicGradesPage(),
         routeLaporan: (context) => const LaporanPage(),
-        routeFaceEnrollment: (context) => const FaceEnrollmentMobilePage(),
+        routeFaceEnrollment: (context) => const FaceEnrollmentHubPage(),
         routeKalender: (context) => const KalenderPage(),
       };
 }

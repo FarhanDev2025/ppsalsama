@@ -14,7 +14,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../services/api';
-import type { KameraCCTV, ApiResponse } from '../types';
+import type { KameraCCTV } from '../types';
 
 interface TestResult {
   kameraId: number;
@@ -64,13 +64,17 @@ export const KameraConfigPage: React.FC = () => {
   const fetchKameras = async () => {
     setLoading(true);
     try {
-      const res = await api.get<ApiResponse<KameraCCTV[]>>('/kamera/?per_page=50');
-      if (res && res.data) {
-        setKameras(res.data);
+      const res = await api.get<any>('/kamera/?per_page=50');
+      let list: KameraCCTV[] = [];
+      if (Array.isArray(res)) {
+        list = res;
+      } else if (res && Array.isArray(res.data)) {
+        list = res.data;
       }
+      setKameras(list);
     } catch (err: any) {
       console.error('Gagal mengambil daftar kamera:', err);
-      showToast('error', 'Gagal memuat konfigurasi kamera CCTV');
+      showToast('error', err.message || 'Gagal memuat konfigurasi kamera CCTV');
     } finally {
       setLoading(false);
     }
@@ -88,7 +92,7 @@ export const KameraConfigPage: React.FC = () => {
       lokasi: '',
       stream_url: '',
       tipe: 'ip_camera',
-      protokol: 'rtsp',
+      protokol: 'http',
       resolution_width: 1280,
       resolution_height: 720,
       fps: 25,
@@ -105,7 +109,7 @@ export const KameraConfigPage: React.FC = () => {
       lokasi: kam.lokasi,
       stream_url: kam.stream_url,
       tipe: kam.tipe || 'ip_camera',
-      protokol: kam.protokol || 'rtsp',
+      protokol: kam.protokol || 'http',
       resolution_width: kam.resolution_width || 1280,
       resolution_height: kam.resolution_height || 720,
       fps: kam.fps || 25,
@@ -132,11 +136,56 @@ export const KameraConfigPage: React.FC = () => {
         showToast('success', `Kamera baru "${formData.nama}" berhasil ditambahkan.`);
       }
       setShowModal(false);
-      fetchKameras();
+      await fetchKameras();
     } catch (err: any) {
-      showToast('error', err.response?.data?.detail || 'Gagal menyimpan konfigurasi kamera.');
+      showToast('error', err.message || err.response?.data?.detail || 'Gagal menyimpan konfigurasi kamera.');
     } finally {
       setFormSubmitting(false);
+    }
+  };
+
+  // Apply Presets
+  const applyPreset = (preset: 'ipwebcam' | 'droidcam' | 'rtsp' | 'usb') => {
+    if (preset === 'ipwebcam') {
+      setFormData((prev) => ({
+        ...prev,
+        nama: prev.nama || 'IP Webcam Android',
+        lokasi: prev.lokasi || 'Area Presensi',
+        stream_url: 'http://192.168.1.100:8080/video',
+        tipe: 'ip_camera',
+        protokol: 'http',
+        fps: 25,
+      }));
+    } else if (preset === 'droidcam') {
+      setFormData((prev) => ({
+        ...prev,
+        nama: prev.nama || 'DroidCam Android',
+        lokasi: prev.lokasi || 'Gerbang Asrama',
+        stream_url: 'http://192.168.1.100:4747/video',
+        tipe: 'webcam',
+        protokol: 'http',
+        fps: 25,
+      }));
+    } else if (preset === 'rtsp') {
+      setFormData((prev) => ({
+        ...prev,
+        nama: prev.nama || 'Kamera CCTV RTSP',
+        lokasi: prev.lokasi || 'Gerbang Utama',
+        stream_url: 'rtsp://admin:admin123@192.168.1.100:554/stream1',
+        tipe: 'ip_camera',
+        protokol: 'rtsp',
+        fps: 25,
+      }));
+    } else if (preset === 'usb') {
+      setFormData((prev) => ({
+        ...prev,
+        nama: prev.nama || 'Webcam USB PC',
+        lokasi: prev.lokasi || 'Meja Piket',
+        stream_url: '0',
+        tipe: 'webcam',
+        protokol: 'http',
+        fps: 30,
+      }));
     }
   };
 
@@ -601,6 +650,54 @@ export const KameraConfigPage: React.FC = () => {
             </div>
 
             <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {/* Presets Bar */}
+              <div
+                style={{
+                  padding: '10px 14px',
+                  borderRadius: '10px',
+                  backgroundColor: 'var(--bg-app)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+              >
+                <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '8px' }}>
+                  PILIH PRESET CEPAT (Klik untuk mengisi otomatis):
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => applyPreset('ipwebcam')}
+                    className="btn btn-sm btn-secondary"
+                    style={{ fontSize: '0.75rem', padding: '4px 8px' }}
+                  >
+                    📱 IP Webcam (Android HTTP)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPreset('droidcam')}
+                    className="btn btn-sm btn-secondary"
+                    style={{ fontSize: '0.75rem', padding: '4px 8px' }}
+                  >
+                    📷 DroidCam (Port 4747)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPreset('rtsp')}
+                    className="btn btn-sm btn-secondary"
+                    style={{ fontSize: '0.75rem', padding: '4px 8px' }}
+                  >
+                    🎥 CCTV RTSP Standar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPreset('usb')}
+                    className="btn btn-sm btn-secondary"
+                    style={{ fontSize: '0.75rem', padding: '4px 8px' }}
+                  >
+                    💻 Webcam USB (Index 0)
+                  </button>
+                </div>
+              </div>
+
               <div>
                 <label className="form-label" style={{ fontWeight: 600, fontSize: '0.88rem' }}>
                   Nama Kamera *

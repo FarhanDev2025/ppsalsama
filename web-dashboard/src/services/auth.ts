@@ -2,7 +2,7 @@
  * Pesantren AI System - Authentication Service
  * Manages login, logout, and token retention.
  */
-import { api } from './api';
+import { api, clearStoredSession } from './api';
 import type { AuthResponse, User } from '../types';
 
 export const authService = {
@@ -14,13 +14,15 @@ export const authService = {
       role: role && role !== 'all' ? role : undefined,
     });
 
-    if (data.access_token) {
-      const user = data.user;
+    if (data?.access_token && data?.user && typeof data.user === 'object') {
+      const user = { ...data.user };
       if (!user.role && user.role_nama) {
         user.role = user.role_nama as any;
       }
       localStorage.setItem('access_token', data.access_token);
-      localStorage.setItem('refresh_token', data.refresh_token);
+      if (data.refresh_token) {
+        localStorage.setItem('refresh_token', data.refresh_token);
+      }
       localStorage.setItem('user_profile', JSON.stringify(user));
     }
 
@@ -28,16 +30,18 @@ export const authService = {
   },
 
   logout(): void {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
-    localStorage.removeItem('user_profile');
+    clearStoredSession();
   },
 
   getCurrentUser(): User | null {
     const userStr = localStorage.getItem('user_profile');
     if (!userStr) return null;
     try {
-      return JSON.parse(userStr) as User;
+      const parsed = JSON.parse(userStr);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as User;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -62,13 +66,15 @@ export const authService = {
   async fetchProfile(): Promise<User | null> {
     try {
       const user = await api.get<User>('/users/me');
-      if (user) {
-        if (!user.role && (user as any).role_nama) {
-          user.role = (user as any).role_nama as any;
+      if (user && typeof user === 'object' && !Array.isArray(user)) {
+        const normalized = { ...user };
+        if (!normalized.role && (normalized as any).role_nama) {
+          normalized.role = (normalized as any).role_nama as any;
         }
-        localStorage.setItem('user_profile', JSON.stringify(user));
+        localStorage.setItem('user_profile', JSON.stringify(normalized));
+        return normalized;
       }
-      return user;
+      return null;
     } catch {
       return null;
     }

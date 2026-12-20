@@ -365,14 +365,16 @@ class _JadwalPageState extends State<JadwalPage> {
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
-    final isAdmin = auth.currentUser?.role == 'admin';
+    final userRole = (auth.currentUser?.role ?? '').toLowerCase();
+    final isAdmin = userRole == 'admin';
+    final isSantri = userRole.contains('santri');
     final provider = context.watch<PresensiProvider>();
 
     return Scaffold(
       backgroundColor: AppColors.bgApp,
       appBar: PesantrenAppBar(
-        title: widget.title ?? (isAdmin ? 'Manajemen Jadwal KBM' : 'Jadwal Mengajar KBM'),
-        subtitle: widget.subtitle ?? (isAdmin ? 'Kelola Jadwal & Deteksi Tabrakan Jam' : 'Jadwal Mingguan Pembelajaran Santri'),
+        title: widget.title ?? (isAdmin ? 'Manajemen Jadwal KBM' : (isSantri ? 'Jadwal Pelajaran KBM' : 'Jadwal Mengajar KBM')),
+        subtitle: widget.subtitle ?? (isAdmin ? 'Kelola Jadwal & Deteksi Tabrakan Jam' : (isSantri ? 'Jadwal Pelajaran Kelas Anda' : 'Jadwal Mingguan Pembelajaran Santri')),
         showBackButton: widget.showBackButton ?? true,
         onBack: widget.onBack ?? () {
           if (Navigator.canPop(context)) {
@@ -393,6 +395,45 @@ class _JadwalPageState extends State<JadwalPage> {
           : null,
       body: Column(
         children: [
+          // Banner Kunci Kelas Khusus Role Santri
+          if (isSantri)
+            Container(
+              margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFFCBD5E1)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.school, size: 16, color: AppColors.emerald700),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      provider.jadwalGuru.isNotEmpty && (provider.jadwalGuru.first.kelasNama?.isNotEmpty ?? false)
+                          ? 'Kelas: ${provider.jadwalGuru.first.kelasNama}'
+                          : 'Kelas Anda (Terkunci Otomatis)',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.textMain),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppColors.emerald50,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: AppColors.emerald500.withValues(alpha: 0.3)),
+                    ),
+                    child: const Text(
+                      'Terkunci',
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.emerald800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
           // Filter Hari
           Container(
             padding: const EdgeInsets.symmetric(vertical: 12),

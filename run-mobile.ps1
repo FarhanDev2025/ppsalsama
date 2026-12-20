@@ -82,7 +82,7 @@ function Get-LanIP {
         Where-Object { $_.IPAddress -notmatch '^127\.' -and $_.IPAddress -notmatch '^169\.254\.' } | 
         Select-Object -ExpandProperty IPAddress
     $primaryIP = $localIPs | Select-Object -First 1
-    if (-not $primaryIP) { $primaryIP = "192.168.1.xxx" }
+    if (-not $primaryIP) { $primaryIP = "192.168.0.114" }
     return $primaryIP
 }
 

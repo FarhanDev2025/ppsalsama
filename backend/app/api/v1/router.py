@@ -25,6 +25,7 @@ from app.api.v1.endpoints import (
     perizinan,
     prestasi,
     nilai,
+    academic,
     jenjang,
 )
 
@@ -48,10 +49,16 @@ api_router.include_router(notifikasi.router, prefix="/notifikasi", tags=["Notifi
 api_router.include_router(audit_log.router, prefix="/audit-log", tags=["Audit Log"])
 api_router.include_router(ai_assistant.router, prefix="/ai-assistant", tags=["AI Assistant"])
 api_router.include_router(laporan.router, prefix="/laporan", tags=["Laporan"])
+api_router.include_router(laporan.router, prefix="/reports", tags=["Reports Alias"])
 api_router.include_router(dashboard.router, prefix="/dashboard", tags=["Dashboard"])
 api_router.include_router(perizinan.router, prefix="/perizinan", tags=["Perizinan"])
 api_router.include_router(perizinan.router, prefix="/leaves", tags=["Perizinan Leaves Alias"])
 api_router.include_router(nilai.router, prefix="/nilai", tags=["Nilai Akademik & Ujian"])
 api_router.include_router(nilai.router, prefix="/prestasi", tags=["Nilai Santri Alias"])
+api_router.include_router(academic.router, prefix="/academic", tags=["Academic & Grades Reporting"])
 api_router.include_router(dashboard.router, prefix="/attendance", tags=["Attendance Summary Alias"])
+
+# Direct video feed stream alias
+api_router.add_api_route("/video_feed", kamera.get_default_kamera_live_feed, methods=["GET"], tags=["Kamera Live Stream"])
+
 

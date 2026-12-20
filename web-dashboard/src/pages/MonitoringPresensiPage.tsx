@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Clock,
+  Calendar,
   Search,
   Filter,
   CheckCircle2,
@@ -11,18 +12,39 @@ import {
   Edit3,
   Layers,
   ShieldCheck,
+  RotateCcw,
 } from 'lucide-react';
 import { api } from '../services/api';
 import type { PresensiRecord, AbsensiGuruRecord, Kelas, Santri, ApiResponse } from '../types';
 
-export const MonitoringPresensiPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'santri' | 'guru'>('santri');
+const MONITORING_PERIOD_OPTIONS: { value: string; label: string }[] = [
+  { value: 'all', label: 'Semua Waktu' },
+  { value: 'today', label: 'Hari Ini' },
+  { value: 'this_week', label: 'Minggu Ini' },
+  { value: 'this_month', label: 'Bulan Ini' },
+  { value: 'this_year', label: 'Tahun Ini' },
+];
+
+export interface MonitoringPresensiPageProps {
+  initialTab?: 'santri' | 'guru';
+}
+
+export const MonitoringPresensiPage: React.FC<MonitoringPresensiPageProps> = ({
+  initialTab = 'santri',
+}) => {
+  const [activeTab, setActiveTab] = useState<'santri' | 'guru'>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   // Santri state
   const [santriPresensi, setSantriPresensi] = useState<PresensiRecord[]>([]);
   const [kelasList, setKelasList] = useState<Kelas[]>([]);
   const [santriList, setSantriList] = useState<Santri[]>([]);
   const [loadingSantri, setLoadingSantri] = useState(true);
+  const [filterPeriodSantri, setFilterPeriodSantri] = useState<string>('all');
+  const [filterDateSantri, setFilterDateSantri] = useState<string>('');
   const [filterKelas, setFilterKelas] = useState<string>('all');
   const [filterStatusSantri, setFilterStatusSantri] = useState<string>('all');
   const [searchSantri, setSearchSantri] = useState<string>('');
@@ -30,6 +52,8 @@ export const MonitoringPresensiPage: React.FC = () => {
   // Guru state
   const [guruPresensi, setGuruPresensi] = useState<AbsensiGuruRecord[]>([]);
   const [loadingGuru, setLoadingGuru] = useState(true);
+  const [filterPeriodGuru, setFilterPeriodGuru] = useState<string>('all');
+  const [filterDateGuru, setFilterDateGuru] = useState<string>('');
   const [filterStatusGuru, setFilterStatusGuru] = useState<string>('all');
   const [searchGuru, setSearchGuru] = useState<string>('');
 
@@ -59,6 +83,11 @@ export const MonitoringPresensiPage: React.FC = () => {
     setLoadingSantri(true);
     try {
       let url = `/presensi-santri/?per_page=100`;
+      if (filterDateSantri) {
+        url += `&tanggal=${encodeURIComponent(filterDateSantri)}`;
+      } else if (filterPeriodSantri) {
+        url += `&period=${encodeURIComponent(filterPeriodSantri)}`;
+      }
       if (filterKelas !== 'all') url += `&kelas_id=${filterKelas}`;
       if (filterStatusSantri !== 'all') url += `&status=${filterStatusSantri}`;
       const res = await api.get<ApiResponse<PresensiRecord[]>>(url);
@@ -70,12 +99,17 @@ export const MonitoringPresensiPage: React.FC = () => {
     } finally {
       setLoadingSantri(false);
     }
-  }, [filterKelas, filterStatusSantri]);
+  }, [filterDateSantri, filterPeriodSantri, filterKelas, filterStatusSantri]);
 
   const fetchGuruPresensi = useCallback(async () => {
     setLoadingGuru(true);
     try {
       let url = `/presensi-guru/?per_page=100`;
+      if (filterDateGuru) {
+        url += `&tanggal=${encodeURIComponent(filterDateGuru)}`;
+      } else if (filterPeriodGuru) {
+        url += `&period=${encodeURIComponent(filterPeriodGuru)}`;
+      }
       if (filterStatusGuru !== 'all') url += `&status=${filterStatusGuru}`;
       const res = await api.get<ApiResponse<AbsensiGuruRecord[]>>(url);
       if (res && res.data) {
@@ -86,7 +120,7 @@ export const MonitoringPresensiPage: React.FC = () => {
     } finally {
       setLoadingGuru(false);
     }
-  }, [filterStatusGuru]);
+  }, [filterDateGuru, filterPeriodGuru, filterStatusGuru]);
 
   const fetchAuxiliary = async () => {
     try {
@@ -105,10 +139,16 @@ export const MonitoringPresensiPage: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchSantriPresensi();
-    fetchGuruPresensi();
     fetchAuxiliary();
-  }, [fetchSantriPresensi, fetchGuruPresensi]);
+  }, []);
+
+  useEffect(() => {
+    fetchSantriPresensi();
+  }, [fetchSantriPresensi]);
+
+  useEffect(() => {
+    fetchGuruPresensi();
+  }, [fetchGuruPresensi]);
 
   // Open correction modal
   const handleOpenCorrection = (type: 'santri' | 'guru', item: any) => {
@@ -328,7 +368,7 @@ export const MonitoringPresensiPage: React.FC = () => {
                 borderRadius: 'var(--radius-md)',
                 border: '1px solid var(--border-subtle)',
                 width: '100%',
-                maxWidth: '340px',
+                maxWidth: '300px',
               }}
             >
               <Search size={16} color="var(--text-muted)" />
@@ -342,6 +382,51 @@ export const MonitoringPresensiPage: React.FC = () => {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Clock size={15} color="var(--emerald-700)" />
+                <span style={{ fontSize: '0.80rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Rentang:</span>
+                <select
+                  id="monitoring-period-santri"
+                  aria-label="Filter Rentang Waktu Santri"
+                  value={filterDateSantri ? 'custom' : filterPeriodSantri}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val !== 'custom') {
+                      setFilterDateSantri('');
+                      setFilterPeriodSantri(val);
+                    }
+                  }}
+                  className="form-select"
+                  style={{
+                    padding: '6px 10px',
+                    fontSize: '0.82rem',
+                    width: 'auto',
+                    fontWeight: 600,
+                    backgroundColor: filterPeriodSantri !== 'all' && !filterDateSantri ? '#f0fdf4' : undefined,
+                  }}
+                >
+                  {MONITORING_PERIOD_OPTIONS.map((opt) => (
+                    <option key={`santri-period-${opt.value}`} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {filterDateSantri && <option value="custom">Tanggal: {filterDateSantri}</option>}
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Calendar size={15} color="var(--text-muted)" />
+                <input
+                  id="monitoring-date-santri"
+                  aria-label="Filter Tanggal Santri"
+                  type="date"
+                  value={filterDateSantri}
+                  onChange={(e) => setFilterDateSantri(e.target.value)}
+                  className="form-select"
+                  style={{ padding: '6px 10px', fontSize: '0.82rem', width: 'auto' }}
+                />
+              </div>
+
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <Layers size={15} color="var(--text-muted)" />
                 <span style={{ fontSize: '0.80rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Kelas:</span>
@@ -378,6 +463,24 @@ export const MonitoringPresensiPage: React.FC = () => {
                 </select>
               </div>
 
+              {(filterPeriodSantri !== 'all' || filterDateSantri || filterKelas !== 'all' || filterStatusSantri !== 'all' || searchSantri) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterPeriodSantri('all');
+                    setFilterDateSantri('');
+                    setFilterKelas('all');
+                    setFilterStatusSantri('all');
+                    setSearchSantri('');
+                  }}
+                  className="btn btn-secondary btn-sm"
+                  title="Reset Filter Santri"
+                >
+                  <RotateCcw size={14} />
+                  <span>Reset</span>
+                </button>
+              )}
+
               <button onClick={fetchSantriPresensi} className="btn btn-secondary btn-sm" title="Muat Ulang">
                 <RefreshCw size={15} />
               </button>
@@ -399,7 +502,7 @@ export const MonitoringPresensiPage: React.FC = () => {
                     <th>Santri</th>
                     <th>NIS</th>
                     <th>Kelas</th>
-                    <th>Waktu Kedatangan</th>
+                    <th>Tanggal &amp; Waktu Kedatangan</th>
                     <th>Status</th>
                     <th>Akurasi AI</th>
                     <th>Lokasi Kamera / Catatan</th>
@@ -419,7 +522,7 @@ export const MonitoringPresensiPage: React.FC = () => {
                   ) : filteredSantri.length === 0 ? (
                     <tr>
                       <td colSpan={9} style={{ textAlign: 'center', padding: '40px', color: 'var(--text-secondary)' }}>
-                        Belum ada data
+                        Belum ada data presensi santri pada rentang filter ini
                       </td>
                     </tr>
                   ) : (
@@ -436,24 +539,31 @@ export const MonitoringPresensiPage: React.FC = () => {
                           <span className="badge badge-emerald">{item.kelas_nama || '-'}</span>
                         </td>
                         <td style={{ fontWeight: 600, color: 'var(--text-main)' }}>
-                          {item.waktu_masuk ? `${item.waktu_masuk.slice(11, 19)} WIB` : '-'}
+                          <div style={{ fontSize: '0.84rem' }}>
+                            {item.tanggal || '-'} •{' '}
+                            {item.waktu_masuk ? `${item.waktu_masuk.slice(11, 19)} WIB` : 'Input Manual'}
+                          </div>
                         </td>
                         <td>
                           <span
                             className={`badge ${
-                              item.status === 'hadir'
+                              item?.status === 'hadir'
                                 ? 'badge-emerald'
-                                : item.status === 'terlambat'
+                                : item?.status === 'terlambat' || item?.status === 'izin'
                                 ? 'badge-gold'
+                                : item?.status === 'sakit'
+                                ? 'badge-blue'
                                 : 'badge-red'
                             }`}
                           >
-                            {item.status.toUpperCase()}
+                            {item?.status === 'tidak_hadir' ? 'ALFA' : String(item?.status || 'hadir').toUpperCase()}
                           </span>
                         </td>
                         <td>
                           <span style={{ fontWeight: 700, color: 'var(--emerald-700)' }}>
-                            {((item.similarity_score || 0.94) * 100).toFixed(1)}%
+                            {typeof item?.similarity_score === 'number'
+                              ? `${(item.similarity_score * 100).toFixed(1)}%`
+                              : 'Manual'}
                           </span>
                         </td>
                         <td>
@@ -515,7 +625,7 @@ export const MonitoringPresensiPage: React.FC = () => {
                 borderRadius: 'var(--radius-md)',
                 border: '1px solid var(--border-subtle)',
                 width: '100%',
-                maxWidth: '340px',
+                maxWidth: '300px',
               }}
             >
               <Search size={16} color="var(--text-muted)" />
@@ -530,6 +640,51 @@ export const MonitoringPresensiPage: React.FC = () => {
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Clock size={15} color="var(--emerald-700)" />
+                <span style={{ fontSize: '0.80rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Rentang:</span>
+                <select
+                  id="monitoring-period-guru"
+                  aria-label="Filter Rentang Waktu Guru"
+                  value={filterDateGuru ? 'custom' : filterPeriodGuru}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val !== 'custom') {
+                      setFilterDateGuru('');
+                      setFilterPeriodGuru(val);
+                    }
+                  }}
+                  className="form-select"
+                  style={{
+                    padding: '6px 10px',
+                    fontSize: '0.82rem',
+                    width: 'auto',
+                    fontWeight: 600,
+                    backgroundColor: filterPeriodGuru !== 'all' && !filterDateGuru ? '#f0fdf4' : undefined,
+                  }}
+                >
+                  {MONITORING_PERIOD_OPTIONS.map((opt) => (
+                    <option key={`guru-period-${opt.value}`} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {filterDateGuru && <option value="custom">Tanggal: {filterDateGuru}</option>}
+                </select>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Calendar size={15} color="var(--text-muted)" />
+                <input
+                  id="monitoring-date-guru"
+                  aria-label="Filter Tanggal Guru"
+                  type="date"
+                  value={filterDateGuru}
+                  onChange={(e) => setFilterDateGuru(e.target.value)}
+                  className="form-select"
+                  style={{ padding: '6px 10px', fontSize: '0.82rem', width: 'auto' }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <Filter size={15} color="var(--text-muted)" />
                 <span style={{ fontSize: '0.80rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Status:</span>
                 <select
@@ -543,8 +698,26 @@ export const MonitoringPresensiPage: React.FC = () => {
                   <option value="terlambat">Terlambat</option>
                   <option value="izin">Izin</option>
                   <option value="sakit">Sakit</option>
+                  <option value="tidak_hadir">Tidak Hadir (Alpa)</option>
                 </select>
               </div>
+
+              {(filterPeriodGuru !== 'all' || filterDateGuru || filterStatusGuru !== 'all' || searchGuru) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterPeriodGuru('all');
+                    setFilterDateGuru('');
+                    setFilterStatusGuru('all');
+                    setSearchGuru('');
+                  }}
+                  className="btn btn-secondary btn-sm"
+                  title="Reset Filter Guru"
+                >
+                  <RotateCcw size={14} />
+                  <span>Reset</span>
+                </button>
+              )}
 
               <button onClick={fetchGuruPresensi} className="btn btn-secondary btn-sm" title="Muat Ulang">
                 <RefreshCw size={15} />
@@ -599,7 +772,11 @@ export const MonitoringPresensiPage: React.FC = () => {
                         <td>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.80rem', fontFamily: 'monospace' }}>
                             <MapPin size={13} color="var(--emerald-600)" />
-                            <span>{item.latitude.toFixed(6)}, {item.longitude.toFixed(6)}</span>
+                            <span>
+                              {typeof item?.latitude === 'number' && typeof item?.longitude === 'number'
+                                ? `${item.latitude.toFixed(6)}, ${item.longitude.toFixed(6)}`
+                                : 'Presensi Manual'}
+                            </span>
                           </div>
                         </td>
                         <td>
@@ -610,14 +787,14 @@ export const MonitoringPresensiPage: React.FC = () => {
                         <td>
                           <span
                             className={`badge ${
-                              item.status === 'hadir'
+                              item?.status === 'hadir'
                                 ? 'badge-emerald'
-                                : item.status === 'terlambat'
+                                : item?.status === 'terlambat'
                                 ? 'badge-gold'
                                 : 'badge-red'
                             }`}
                           >
-                            {item.status.toUpperCase()}
+                            {String(item?.status || 'hadir').toUpperCase()}
                           </span>
                         </td>
                         <td style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>

@@ -27,10 +27,11 @@ import { PrestasiPoinPage } from './pages/PrestasiPoinPage';
 import { TemanGuruPage } from './pages/TemanGuruPage';
 import { ApprovalAkunPage } from './pages/ApprovalAkunPage';
 import { NetworkErrorBanner } from './components/common/NetworkErrorBanner';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { Sparkles, Construction, ArrowLeft } from 'lucide-react';
 
 export const getDefaultTabForRole = (role?: string): string => {
-  const normalized = (role || '').toLowerCase();
+  const normalized = String(role || '').toLowerCase();
   if (normalized === 'guru') return 'guru_dashboard';
   if (normalized === 'santri') return 'santri_dashboard';
   if (normalized === 'wali' || normalized === 'wali_santri') return 'wali_dashboard';
@@ -96,7 +97,9 @@ const ModulePlaceholder: React.FC<{ tabId: string; onBack: () => void }> = ({ ta
 const MainDashboardApp: React.FC = () => {
   const { user, isAuthenticated, isLoading } = useAuth();
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
-  const rawRole = (user?.role || (user as any)?.role_nama || 'admin').toLowerCase();
+  const [monitoringInitialTab, setMonitoringInitialTab] = useState<'santri' | 'guru'>('santri');
+  const [monitoringNavKey, setMonitoringNavKey] = useState<number>(0);
+  const rawRole = String(user?.role || (user as any)?.role_nama || 'admin').toLowerCase();
   const role = rawRole === 'wali_santri' ? 'wali' : rawRole;
 
   // Otomatis arahkan ke dashboard yang sesuai peran saat login
@@ -155,6 +158,14 @@ const MainDashboardApp: React.FC = () => {
       setCurrentTab('notifikasi');
     } else if (normalized === '/admin/audit-log' || normalized === 'admin/audit-log') {
       setCurrentTab('audit_log');
+    } else if (normalized === 'presensi_santri:guru' || normalized === 'presensi_guru') {
+      setMonitoringInitialTab('guru');
+      setMonitoringNavKey((k) => k + 1);
+      setCurrentTab('presensi_santri');
+    } else if (normalized === 'presensi_santri:santri' || normalized === 'presensi_santri') {
+      setMonitoringInitialTab('santri');
+      setMonitoringNavKey((k) => k + 1);
+      setCurrentTab('presensi_santri');
     } else {
       setCurrentTab(tab);
     }
@@ -162,6 +173,7 @@ const MainDashboardApp: React.FC = () => {
 
   return (
     <DashboardLayout currentTab={currentTab} setCurrentTab={handleSetTab}>
+      <ErrorBoundary key={currentTab} fallbackTitle="Terjadi Kendala Pada Halaman Ini">
       {/* ── Role-Specific Dashboards (Utama per Peran) ── */}
       {currentTab === 'dashboard' && <DashboardHome onNavigate={(tab) => handleSetTab(tab)} />}
       {currentTab === 'guru_dashboard' && <GuruDashboardHome onNavigate={(tab) => handleSetTab(tab)} />}
@@ -170,11 +182,16 @@ const MainDashboardApp: React.FC = () => {
 
       {/* ── Fitur Monitoring & Presensi ── */}
       {currentTab === 'cctv_live' && <CCTVLivePage />}
-      {currentTab === 'presensi_santri' && <MonitoringPresensiPage />}
+      {currentTab === 'presensi_santri' && (
+        <MonitoringPresensiPage
+          key={`monitoring-${monitoringInitialTab}-${monitoringNavKey}`}
+          initialTab={monitoringInitialTab}
+        />
+      )}
       {currentTab === 'laporan' && <LaporanStatistikPage />}
 
       {/* ── Data Master (Fase 12) ── */}
-      {currentTab === 'santri' && <SantriPage />}
+      {currentTab === 'santri' && <SantriPage onNavigate={(tab) => handleSetTab(tab)} />}
       {currentTab === 'guru' && <GuruPage />}
       {currentTab === 'wali' && <WaliSantriPage />}
       {currentTab === 'kelas_mapel' && <KelasMapelPage />}
@@ -233,15 +250,18 @@ const MainDashboardApp: React.FC = () => {
           }}
         />
       )}
+      </ErrorBoundary>
     </DashboardLayout>
   );
 };
 
 export default function App() {
   return (
-    <AuthProvider>
-      <NetworkErrorBanner />
-      <MainDashboardApp />
-    </AuthProvider>
+    <ErrorBoundary fallbackTitle="Terjadi Kendala Pada Aplikasi">
+      <AuthProvider>
+        <NetworkErrorBanner />
+        <MainDashboardApp />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }

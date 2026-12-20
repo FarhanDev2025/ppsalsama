@@ -182,6 +182,40 @@ async def update_jenjang(
     return await build_jenjang_response(jenjang, db)
 
 
+@router.delete("/clean/all-ghosts", response_model=BaseResponse)
+async def clean_all_ghost_jenjang(
+    payload: dict = Depends(allow_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Bersihkan seluruh data jenjang bawaan/ghost (SMK, MA, SMA, MTs, SMP, SD/MI) secara aman.
+    Semua relasi ke Kelas, Santri, dan Guru dinullify terlebih dahulu.
+    """
+    admin_id = int(payload["sub"])
+    ghost_codes = ["SMK", "MA", "SMA", "MTs", "SMP", "SD/MI"]
+    res = await db.execute(select(JenjangPendidikan).where(JenjangPendidikan.kode.in_(ghost_codes)))
+    ghosts = res.scalars().all()
+    if not ghosts:
+        return BaseResponse(message="Tidak ada ghost data jenjang bawaan yang ditemukan.")
+
+    ghost_ids = [g.id for g in ghosts]
+    await db.execute(update(Kelas).where(Kelas.jenjang_id.in_(ghost_ids)).values(jenjang_id=None))
+    await db.execute(update(Santri).where(Santri.jenjang_id.in_(ghost_ids)).values(jenjang_id=None))
+    await db.execute(update(Guru).where(Guru.jenjang_id.in_(ghost_ids)).values(jenjang_id=None))
+    await db.execute(delete(JenjangPendidikan).where(JenjangPendidikan.id.in_(ghost_ids)))
+
+    db.add(AuditLog(
+        user_id=admin_id,
+        action="CLEAN_GHOST_JENJANG",
+        entity_type="jenjang_pendidikan",
+        entity_id=0,
+        detail=f"Admin #{admin_id} membersihkan {len(ghost_ids)} ghost data jenjang ({', '.join(ghost_codes)})",
+    ))
+
+    await db.commit()
+    return BaseResponse(message=f"Berhasil membersihkan {len(ghost_ids)} data jenjang bawaan/ghost.")
+
+
 @router.delete("/{id}", response_model=BaseResponse)
 async def delete_jenjang(
     id: int,

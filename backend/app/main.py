@@ -32,7 +32,7 @@ async def lifespan(app: FastAPI):
     # Seed default data (Clean Slate: only roles and single admin user)
     from app.services.seed_service import seed_default_data, print_admin_banner
     await seed_default_data()
-    print_admin_banner(settings.BACKEND_HOST, settings.BACKEND_PORT, local_ip="10.10.1.72")
+    print_admin_banner(settings.BACKEND_HOST, settings.BACKEND_PORT, local_ip="192.168.0.114")
     
     logger.info(f"✅ Server ready at http://{settings.BACKEND_HOST}:{settings.BACKEND_PORT}")
     
@@ -105,3 +105,8 @@ async def download_apk():
 async def health_check():
     """Health check endpoint."""
     return {"status": "healthy"}
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)

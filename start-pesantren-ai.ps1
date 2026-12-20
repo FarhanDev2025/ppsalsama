@@ -13,6 +13,7 @@ $ErrorActionPreference = "Continue"
 $ROOT_DIR = $PSScriptRoot
 $TARGET_DEVICE = "138122551I019841"
 $ANDROID_PKG = "id.pesantren.ai.pesantren_ai_mobile"
+$hasError = $false
 
 function Test-PortListening {
     param([int]$Port)
@@ -83,7 +84,15 @@ Write-Host "  -> IP Wi-Fi/LAN Laptop: $primaryIP" -ForegroundColor Gray
 Write-Host ""
 Write-Host "[2/6] Memeriksa Backend FastAPI (Port 8000)..." -ForegroundColor Cyan
 if (Test-PortListening -Port 8000) {
-    Write-Host "  -> Port 8000 sudah aktif (lewati start ulang)." -ForegroundColor Yellow
+    if (Wait-Http200 -Url "http://127.0.0.1:8000/health" -TimeoutSec 2) {
+        Write-Host "  -> Backend FastAPI pada port 8000 sudah aktif (lewati start ulang)." -ForegroundColor Yellow
+    } else {
+        $squatter = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess
+        $squatterProc = if ($squatter) { Get-CimInstance Win32_Process -Filter "ProcessId=$squatter" -ErrorAction SilentlyContinue } else { $null }
+        Write-Host "  -> ERROR: Port 8000 sedang dipakai proses lain (PID ${squatter}: $($squatterProc.CommandLine)) dan BUKAN Backend FastAPI!" -ForegroundColor Red
+        Write-Host "  -> Jalankan STOP_SEMUA.bat atau hentikan proses tersebut terlebih dahulu." -ForegroundColor Red
+        $hasError = $true
+    }
 } else {
     $backendPython = Join-Path $ROOT_DIR "backend\venv\Scripts\python.exe"
     $backendDir = Join-Path $ROOT_DIR "backend"
@@ -93,6 +102,7 @@ if (Test-PortListening -Port 8000) {
         Write-Host "  -> Menunggu Backend http://127.0.0.1:8000/health merespons 200 OK..." -ForegroundColor Gray
     } else {
         Write-Host "  -> ERROR: Venv Backend tidak ditemukan di $backendPython" -ForegroundColor Red
+        $hasError = $true
     }
 }
 
@@ -100,6 +110,7 @@ if (Wait-Http200 -Url "http://127.0.0.1:8000/health" -TimeoutSec 30) {
     Write-Host "  -> Backend FastAPI SIAP (200 OK)." -ForegroundColor Green
 } else {
     Write-Host "  -> PERINGATAN: Backend /health belum merespons 200 OK dalam 30 detik." -ForegroundColor Red
+    $hasError = $true
 }
 
 # ------------------------------------------------------------------------------
@@ -190,3 +201,4 @@ Write-Host "====================================================================
 Write-Host "  SELURUH SISTEM AKTIF: Web http://localhost:5173 | API :8000 | CV Lab :8765  " -ForegroundColor Green
 Write-Host "  Untuk menghentikan semua service dengan aman, klik STOP_SEMUA.bat            " -ForegroundColor Gray
 Write-Host "==============================================================================" -ForegroundColor DarkGreen
+if ($hasError) { exit 1 }

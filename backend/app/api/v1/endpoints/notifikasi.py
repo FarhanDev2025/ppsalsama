@@ -3,7 +3,7 @@ Pesantren AI System - Notifikasi Endpoints
 Notification management, instant parent alerts, unread counts, and targeted broadcasting.
 """
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update, or_, and_
 from loguru import logger
@@ -16,6 +16,43 @@ from app.schemas.schemas import (
 )
 
 router = APIRouter()
+
+
+class NotificationConnectionManager:
+    """Mengelola koneksi WebSocket untuk menyalurkan notifikasi pengumuman secara real-time ke web dan mobile."""
+    def __init__(self):
+        self.active_connections: List[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+        logger.info(f"[WS Notifikasi] Klien terhubung. Total klien aktif: {len(self.active_connections)}")
+
+    def disconnect(self, websocket: WebSocket):
+        if websocket in self.active_connections:
+            self.active_connections.remove(websocket)
+            logger.info(f"[WS Notifikasi] Klien terputus. Total klien aktif: {len(self.active_connections)}")
+
+    async def broadcast_event(self, message: dict):
+        for connection in list(self.active_connections):
+            try:
+                await connection.send_json(message)
+            except Exception:
+                self.disconnect(connection)
+
+notif_manager = NotificationConnectionManager()
+
+
+@router.websocket("/ws")
+@router.websocket("/ws/{user_id}")
+async def notifikasi_websocket(websocket: WebSocket, user_id: Optional[int] = None, token: Optional[str] = None):
+    await notif_manager.connect(websocket)
+    try:
+        while True:
+            # Tetap jaga koneksi tetap hidup (ping/pong)
+            await websocket.receive_text()
+    except (WebSocketDisconnect, Exception):
+        notif_manager.disconnect(websocket)
 
 
 from pydantic import BaseModel, Field
@@ -275,6 +312,15 @@ async def broadcast_notification(
         detail=f"User {caller_id} broadcast pengumuman '{req.judul.strip()}' [target: {target_role}]",
     ))
 
+    # Kirim sinyal push instan ke seluruh klien WebSocket yang tersambung (Web & Mobile)
+    await notif_manager.broadcast_event({
+        "event": "new_notification",
+        "action": "broadcast",
+        "judul": req.judul.strip(),
+        "pesan": req.pesan.strip(),
+        "target_role": target_role,
+    })
+
     logger.info(f"Broadcast sent: '{req.judul.strip()}' by user {caller_id} for target [{target_role}]")
     return {
         "success": True,
@@ -317,6 +363,15 @@ async def send_direct_notification(
         entity_id=notif.id,
         detail=f"User {caller_id} mengirim notifikasi ke User {req.user_id}: {req.judul}",
     ))
+
+    # Kirim sinyal push instan ke WebSocket
+    await notif_manager.broadcast_event({
+        "event": "new_notification",
+        "action": "direct",
+        "user_id": req.user_id,
+        "judul": req.judul,
+        "pesan": req.pesan,
+    })
 
     return NotifikasiResponse.model_validate(notif)
 

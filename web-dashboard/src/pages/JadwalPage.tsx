@@ -24,7 +24,7 @@ import type { Jadwal, Guru, Kelas, MataPelajaran, ApiResponse } from '../types';
 
 export const JadwalPage: React.FC = () => {
   const { user } = useAuth();
-  const isSantri = user?.role === 'santri';
+  const isSantri = user?.role === 'santri' || user?.role === 'santri_putra' || user?.role === 'santri_putri';
   const isAdmin = user?.role === 'admin';
 
   const [jadwalList, setJadwalList] = useState<Jadwal[]>([]);
@@ -73,7 +73,7 @@ export const JadwalPage: React.FC = () => {
     try {
       let url = `/jadwal/?per_page=100`;
       if (filterHari !== 'all') url += `&hari=${filterHari}`;
-      if (filterKelas !== 'all') url += `&kelas_id=${filterKelas}`;
+      if (!isSantri && filterKelas !== 'all') url += `&kelas_id=${filterKelas}`;
       if (filterGuru !== 'all') url += `&guru_id=${filterGuru}`;
 
       const res = await api.get<ApiResponse<Jadwal[]>>(url);
@@ -504,20 +504,52 @@ export const JadwalPage: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <Layers size={15} color="var(--text-muted)" />
-            <span style={{ fontSize: '0.80rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Kelas:</span>
-            <select
-              value={filterKelas}
-              onChange={(e) => setFilterKelas(e.target.value)}
-              className="form-select"
-              style={{ padding: '6px 10px', fontSize: '0.82rem', width: 'auto' }}
-            >
-              <option value="all">Semua Kelas</option>
-              {kelasList.map((k) => (
-                <option key={k.id} value={k.id}>
-                  {k.nama_kelas}
-                </option>
-              ))}
-            </select>
+            <span style={{ fontSize: '0.80rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+              Kelas:{isSantri && <span style={{ color: 'var(--emerald-600)', fontSize: '0.72rem', marginLeft: '4px' }}>(Terkunci)</span>}
+            </span>
+            {isSantri ? (
+              <span
+                style={{
+                  padding: '5px 12px',
+                  backgroundColor: 'var(--bg-secondary, #f8fafc)',
+                  borderRadius: 'var(--radius-md, 6px)',
+                  border: '1px solid var(--border-subtle, #e2e8f0)',
+                  fontSize: '0.82rem',
+                  fontWeight: 600,
+                  color: 'var(--text-primary, #0f172a)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'inline-block',
+                    width: '6px',
+                    height: '6px',
+                    borderRadius: '50%',
+                    backgroundColor: 'var(--emerald-600, #059669)',
+                  }}
+                />
+                {kelasList.find((k) => String(k.id) === String(filterKelas))?.nama_kelas ||
+                  jadwalList[0]?.kelas?.nama_kelas ||
+                  'Kelas Anda (Terkunci)'}
+              </span>
+            ) : (
+              <select
+                value={filterKelas}
+                onChange={(e) => setFilterKelas(e.target.value)}
+                className="form-select"
+                style={{ padding: '6px 10px', fontSize: '0.82rem', width: 'auto' }}
+              >
+                <option value="all">Semua Kelas</option>
+                {kelasList.map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.nama_kelas}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>

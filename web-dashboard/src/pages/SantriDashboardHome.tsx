@@ -537,17 +537,6 @@ export const SantriDashboardHome: React.FC<{ onNavigate: (tab: string) => void }
               ))
             )}
           </div>
-
-          <div style={{ marginTop: '20px', paddingTop: '16px', borderTop: '1px solid rgba(0, 0, 0, 0.06)' }}>
-            <button
-              onClick={() => onNavigate('face_enrollment')}
-              className="btn btn-secondary"
-              style={{ width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}
-            >
-              <ScanFace size={16} />
-              Status Pendaftaran Wajah
-            </button>
-          </div>
         </div>
       </div>
     </div>

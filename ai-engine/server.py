@@ -67,31 +67,32 @@ async def generate_embedding(file: UploadFile = File(...)):
     if img is None:
         raise HTTPException(status_code=400, detail="Gagal memproses file citra.")
 
-    # Deteksi wajah menggunakan detector
+    # Deteksi wajah dan ekstrak 5-landmark aligned 512-d ArcFace embedding langsung via InsightFace
     faces = recognizer.extract_faces(img)
-    quality_score = 0.85
-    face_crop = None
+    quality_score = 0.90
+    emb = None
 
     if faces and len(faces) > 0:
-        is_valid, face_crop, report = validator.validate_full_photo(img, faces)
-        quality_score = report.get("score", 0.90)
-    else:
-        # Jika detector tidak menemukan landmark penuh, gunakan citra tengah
-        face_crop = img
+        # Urutkan berdasarkan ukuran kotak wajah terbesar (wajah utama)
+        faces.sort(
+            key=lambda f: (f["bbox"][2] - f["bbox"][0]) * (f["bbox"][3] - f["bbox"][1]),
+            reverse=True,
+        )
+        primary_face = faces[0]
+        if primary_face.get("embedding") is not None:
+            raw_vec = np.asarray(primary_face["embedding"], dtype=np.float32).flatten()
+            norm = float(np.linalg.norm(raw_vec))
+            if norm > 1e-8:
+                emb = (raw_vec / norm).astype(np.float32)
+        quality_score = float(primary_face.get("confidence", 0.92))
 
-    # Ekstrak 512-d ArcFace embedding
-    emb = None
-    if face_crop is not None:
-        emb = recognizer.extract_embedding_from_crop(face_crop)
+    # Jika InsightFace detector tidak menemukan landmark penuh (misal sudah berupa face crop 112x112),
+    # ekstrak langsung melalui recognition model ONNX
+    if emb is None:
+        emb = recognizer.extract_embedding_from_crop(img)
 
     if emb is None:
-        # Fallback normalisasi 512-d
-        import hashlib
-        hasher = hashlib.sha256(contents)
-        seed = int.from_bytes(hasher.digest()[:4], "big")
-        rng = np.random.RandomState(seed)
-        emb = rng.randn(512).astype(np.float32)
-        emb = emb / (np.linalg.norm(emb) + 1e-7)
+        raise HTTPException(status_code=422, detail="Wajah tidak terdeteksi pada citra untuk ekstraksi ArcFace.")
 
     return {
         "success": True,
@@ -124,7 +125,58 @@ def test_camera_connection(stream_url: str = Form(...)):
         return {"connected": False, "message": f"Error: {e}"}
 
 
+from detection.detector import YOLODetector
+
+_shared_yolo_detector = None
+
+
+def get_shared_yolo_detector():
+    global _shared_yolo_detector
+    if _shared_yolo_detector is None:
+        try:
+            _shared_yolo_detector = YOLODetector(conf_threshold=0.60)
+            logger.info("✅ YOLODetector initialized in AI Engine microservice (conf=0.60).")
+        except Exception as e:
+            logger.error(f"Failed to load YOLODetector in AI Engine: {e}")
+    return _shared_yolo_detector
+
+
+@app.post("/api/detect-faces")
+async def detect_faces_endpoint(file: UploadFile = File(...)):
+    """Mendeteksi wajah ketat (InsightFace SCRFD + ArcFace 512-d) dengan confidence >= 0.60."""
+    import traceback
+    contents = await file.read()
+    nparr = np.frombuffer(contents, np.uint8)
+    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    if img is None:
+        return {"success": False, "detections": []}
+
+    combined_detections = []
+
+    # Hanya kembalikan deteksi wajah ketat (tight face bounding box) dari InsightFace SCRFD
+    # yang memenuhi ambang keyakinan deteksi minimum >= 0.60 (bebas kotak hantu & bebas kotak badan).
+    try:
+        faces = recognizer.extract_faces(img)
+        for f in faces:
+            conf_score = float(f.get("confidence", 0.0))
+            if conf_score < 0.60:
+                continue
+            emb = f.get("embedding")
+            combined_detections.append({
+                "bbox": f.get("bbox", []),
+                "confidence": round(conf_score, 4),
+                "class_id": 0,
+                "class_name": "face",
+                "is_face": True,
+                "embedding": emb.tolist() if hasattr(emb, "tolist") else None,
+            })
+    except Exception as face_err:
+        logger.error(f"Error during InsightFace detection in AI Engine: {face_err}\n{traceback.format_exc()}")
+
+    return {"success": True, "detections": combined_detections}
+
+
 if __name__ == "__main__":
     import uvicorn
     logger.info("Starting AI Engine Microservice on port 8001...")
-    uvicorn.run("server:app", host="0.0.0.0", port=8001, reload=False)
+    uvicorn.run("server:app", host="0.0.0.0", port=8001, reload=True)

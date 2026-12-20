@@ -33,7 +33,7 @@ class AIEngineConfig(BaseSettings):
     
     # --- Face Recognition (ArcFace) ---
     ARCFACE_MODEL_NAME: str = "buffalo_s"
-    FACE_DET_SIZE: tuple = (320, 320)  # Lightweight detection size for CPU
+    FACE_DET_SIZE: tuple = (640, 640)  # Full-frame 640x640 multi-face detection across entire screen
     FACE_SIMILARITY_THRESHOLD: float = 0.55  # Cosine similarity threshold for verification
     EMBEDDING_DIM: int = 512
     

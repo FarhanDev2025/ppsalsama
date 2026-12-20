@@ -26,6 +26,56 @@ export interface NetworkErrorInfo {
 type NetworkErrorListener = (info: NetworkErrorInfo) => void;
 const networkListeners = new Set<NetworkErrorListener>();
 
+let isRedirectingToLogin = false;
+
+/**
+ * Hapus seluruh token sesi dari localStorage dan cookies.
+ */
+export const clearStoredSession = (): void => {
+  if (typeof window === 'undefined') return;
+
+  try {
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('refresh_token');
+    localStorage.removeItem('user_profile');
+    localStorage.removeItem('token');
+  } catch {
+    // Abaikan jika browser membatasi akses localStorage
+  }
+
+  try {
+    const authCookies = ['access_token', 'refresh_token', 'token', 'session'];
+    for (const cookieName of authCookies) {
+      document.cookie = `${cookieName}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+    }
+  } catch {
+    // Abaikan jika akses cookie dibatasi
+  }
+};
+
+/**
+ * Penanganan global HTTP 401 Unauthorized:
+ * Menghapus token lokal, memberitahu AuthContext agar state logout seketika,
+ * dan mengarahkan browser ke halaman /login.
+ */
+export const handleUnauthorized = (): void => {
+  clearStoredSession();
+
+  if (typeof window === 'undefined') return;
+
+  window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+
+  if (!isRedirectingToLogin) {
+    isRedirectingToLogin = true;
+    if (window.location.pathname !== '/login') {
+      window.location.href = '/login';
+    }
+    setTimeout(() => {
+      isRedirectingToLogin = false;
+    }, 1500);
+  }
+};
+
 export const onNetworkError = (listener: NetworkErrorListener): (() => void) => {
   networkListeners.add(listener);
   return () => {
@@ -118,19 +168,28 @@ class ApiClient {
       throw new Error('Gagal terhubung ke server backend');
     }
 
-    if (response.status === 401 && !endpoint.includes('/auth/login')) {
-      // Token expired or invalid for authenticated requests
-      localStorage.removeItem('access_token');
-      localStorage.removeItem('refresh_token');
-      localStorage.removeItem('user_profile');
+    const isLoginEndpoint =
+      endpoint.includes('/auth/login') || endpoint.includes('/auth/token');
+    if (response.status === 401 && !isLoginEndpoint) {
+      // Token expired atau tidak valid -> auto-logout & redirect ke /login
+      handleUnauthorized();
       throw new Error('Sesi telah berakhir. Silakan login kembali.');
     }
 
     let data: any = {};
-    try {
-      data = await response.json();
-    } catch {
-      data = { detail: `Server error (${response.status} ${response.statusText})` };
+    if (response.status !== 204) {
+      const rawText = await response.text();
+      if (rawText.trim()) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = {
+            detail: response.ok
+              ? rawText
+              : `Server error (${response.status} ${response.statusText})`,
+          };
+        }
+      }
     }
 
     if (!response.ok) {
@@ -174,6 +233,60 @@ class ApiClient {
 
   delete<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
     return this.request<T>(endpoint, { method: 'DELETE', ...options });
+  }
+
+  async downloadBlob(endpoint: string): Promise<{ blob: Blob; filename?: string }> {
+    const baseUrl = getApiBaseUrl();
+    const url = `${baseUrl}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+    const headers = this.getHeaders({}, true);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => {
+      controller.abort();
+    }, 25000);
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+      });
+    } catch (networkError: any) {
+      clearTimeout(timeoutId);
+      console.error(`Network Error [${endpoint}] downloading from ${url}:`, networkError);
+      dispatchNetworkError(endpoint, url, 'Gagal terhubung ke server backend');
+      throw new Error('Gagal terhubung ke server backend');
+    } finally {
+      clearTimeout(timeoutId);
+    }
+
+    if ([502, 503, 504].includes(response.status)) {
+      dispatchNetworkError(endpoint, url, 'Gagal terhubung ke server backend');
+      throw new Error('Gagal terhubung ke server backend');
+    }
+
+    if (response.status === 401) {
+      handleUnauthorized();
+      throw new Error('Sesi telah berakhir. Silakan login kembali.');
+    }
+
+    if (!response.ok) {
+      let detail = `Gagal mengunduh file (HTTP ${response.status})`;
+      try {
+        const errJson = await response.json();
+        detail = errJson.detail || errJson.message || detail;
+      } catch {
+        // non-json error body
+      }
+      throw new Error(detail);
+    }
+
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = /filename\*?=(?:UTF-8'')?["']?([^"';\n]+)["']?/i.exec(disposition);
+    const filename = match?.[1]?.trim();
+    const blob = await response.blob();
+    return { blob, filename };
   }
 }
 

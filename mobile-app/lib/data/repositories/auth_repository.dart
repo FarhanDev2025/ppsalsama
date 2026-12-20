@@ -236,16 +236,17 @@ class AuthRepository {
   // ── Update Profile Pengguna (Email, Nama, HP, Foto) & Sinkron Local Storage
   Future<UserModel> updateProfile({
     String? namaLengkap,
-    required String email,
+    String? email,
     String? noTelepon,
     String? fotoProfil,
   }) async {
     try {
+      final cleanEmail = email?.trim().toLowerCase();
       final response = await _client.put(
         '/users/me',
         data: {
           if (namaLengkap != null) 'nama_lengkap': namaLengkap,
-          'email': email.trim().toLowerCase(),
+          'email': (cleanEmail != null && cleanEmail.isNotEmpty) ? cleanEmail : '',
           if (noTelepon != null) 'no_telepon': noTelepon.trim(),
           if (fotoProfil != null) 'foto_profil': fotoProfil,
         },
@@ -303,6 +304,13 @@ class AuthRepository {
 
   String _extractErrorMessage(DioException e) {
     if (e.response != null && e.response?.data != null) {
+      if (e.response?.statusCode == 401) {
+        final reqPath = e.requestOptions.path.toLowerCase();
+        if (reqPath.contains('/auth/login') || reqPath.contains('/auth/token')) {
+          return 'Email/Password salah. Silakan periksa kembali.';
+        }
+        return 'Sesi telah berakhir. Silakan login kembali.';
+      }
       if (e.response?.data is Map) {
         final data = e.response!.data as Map;
         final detail = data['detail'];
@@ -322,10 +330,10 @@ class AuthRepository {
     }
     if (e.type == DioExceptionType.connectionTimeout ||
         e.type == DioExceptionType.receiveTimeout) {
-      return 'Koneksi ke server timeout. Pastikan server aktif.';
+      return 'Koneksi ke server timeout (${DioClient().currentHost}:8000). Pastikan server aktif.';
     }
     if (e.type == DioExceptionType.connectionError) {
-      return 'Tidak dapat terhubung ke server backend.';
+      return 'Tidak dapat terhubung ke server backend (${DioClient().currentHost}:8000). Pastikan HP & laptop di Wi-Fi yang sama.';
     }
     return 'Terjadi kesalahan jaringan (${e.response?.statusCode ?? 'Unknown'}).';
   }

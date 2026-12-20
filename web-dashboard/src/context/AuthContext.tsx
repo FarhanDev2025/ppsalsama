@@ -35,6 +35,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }).catch(() => {});
     }
     setIsLoading(false);
+
+    // Sinkronkan auto-logout global ketika API menerima HTTP 401 Unauthorized
+    const handleUnauthorizedEvent = () => {
+      authService.logout();
+      setUser(null);
+      setIsLoading(false);
+    };
+    window.addEventListener('auth:unauthorized', handleUnauthorizedEvent);
+    return () => {
+      window.removeEventListener('auth:unauthorized', handleUnauthorizedEvent);
+    };
   }, []);
 
   const login = async (identifier: string, password: string, role?: string): Promise<User> => {
@@ -42,6 +53,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const resp = await authService.login(identifier, password, role);
       setUser(resp.user);
+      if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+        window.history.replaceState({}, '', '/');
+      }
       return resp.user;
     } finally {
       setIsLoading(false);
@@ -51,6 +65,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = () => {
     authService.logout();
     setUser(null);
+    if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      window.location.href = '/login';
+    }
   };
 
   const updateUser = (updatedFields: Partial<User>) => {

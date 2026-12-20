@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   BarChart3,
   Calendar,
@@ -10,42 +10,117 @@ import {
   AlertTriangle,
   FileSpreadsheet,
   FileText,
+  FileDown,
   RefreshCw,
   Search,
 } from 'lucide-react';
 import { api } from '../services/api';
-import type { PresensiRecord, AbsensiGuruRecord, Kelas, ApiResponse } from '../types';
+import type { Kelas, ApiResponse } from '../types';
 
-interface SummaryStats {
-  totalSantri: number;
-  santriHadir: number;
-  santriTerlambat: number;
-  santriIzin: number;
-  santriSakit: number;
-  santriAlpa: number;
-  persentaseSantri: number;
-  totalGuru: number;
-  guruHadir: number;
-  persentaseGuru: number;
-  avgAiConfidence: number;
+type ReportPeriod = 'harian' | 'mingguan' | 'bulanan' | 'semester' | 'custom';
+
+interface ReportMetadata {
+  period: string;
+  period_label: string;
+  start_date: string;
+  end_date: string;
+  hari: string;
+  bulan: string;
+  tahun: number;
+  semester: string;
+  semester_key: string;
+  tahun_ajaran: string;
+  role: 'santri' | 'guru';
+  kelas_id?: number | null;
+  kelas_nama: string;
+  tanggal_cetak: string;
 }
 
+interface ReportSummaryStats {
+  total_records: number;
+  total_presensi: number;
+  total_unik: number;
+  hadir: number;
+  hadir_tepat: number;
+  terlambat: number;
+  izin: number;
+  sakit: number;
+  alfa: number;
+  tidak_hadir: number;
+  persentase_kehadiran: number;
+  avg_ai_confidence: number;
+}
+
+interface ReportSummaryApiResponse {
+  success: boolean;
+  metadata: ReportMetadata;
+  summary: ReportSummaryStats;
+  columns: string[];
+  rows: Array<Array<string | number>>;
+  preview_rows: Array<Record<string, string | number>>;
+}
+
+const MONTH_OPTIONS = [
+  { value: 1, label: 'Januari' },
+  { value: 2, label: 'Februari' },
+  { value: 3, label: 'Maret' },
+  { value: 4, label: 'April' },
+  { value: 5, label: 'Mei' },
+  { value: 6, label: 'Juni' },
+  { value: 7, label: 'Juli' },
+  { value: 8, label: 'Agustus' },
+  { value: 9, label: 'September' },
+  { value: 10, label: 'Oktober' },
+  { value: 11, label: 'November' },
+  { value: 12, label: 'Desember' },
+];
+
+const formatLocalIsoDate = (d: Date): string => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const EMPTY_SUMMARY: ReportSummaryStats = {
+  total_records: 0,
+  total_presensi: 0,
+  total_unik: 0,
+  hadir: 0,
+  hadir_tepat: 0,
+  terlambat: 0,
+  izin: 0,
+  sakit: 0,
+  alfa: 0,
+  tidak_hadir: 0,
+  persentase_kehadiran: 0,
+  avg_ai_confidence: 0,
+};
+
 export const LaporanStatistikPage: React.FC = () => {
-  const [dateRangePreset, setDateRangePreset] = useState<'today' | 'week' | 'month' | 'custom'>('week');
+  const [period, setPeriod] = useState<ReportPeriod>('harian');
+  const [selectedDate, setSelectedDate] = useState<string>(() => formatLocalIsoDate(new Date()));
+  const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth() + 1);
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear());
+  const [selectedSemesterType, setSelectedSemesterType] = useState<'ganjil' | 'genap'>(() =>
+    new Date().getMonth() + 1 >= 7 ? 'ganjil' : 'genap'
+  );
   const [startDate, setStartDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(d.getDate() - 7);
-    return d.toISOString().split('T')[0];
+    return formatLocalIsoDate(d);
   });
-  const [endDate, setEndDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [endDate, setEndDate] = useState<string>(() => formatLocalIsoDate(new Date()));
 
   const [kelasList, setKelasList] = useState<Kelas[]>([]);
   const [selectedKelas, setSelectedKelas] = useState<string>('all');
   const [activeCategory, setActiveCategory] = useState<'santri' | 'guru'>('santri');
   const [searchKeyword, setSearchKeyword] = useState<string>('');
 
-  const [santriData, setSantriData] = useState<PresensiRecord[]>([]);
-  const [guruData, setGuruData] = useState<AbsensiGuruRecord[]>([]);
+  const [activeReport, setActiveReport] = useState<ReportSummaryApiResponse | null>(null);
+  const [santriSummary, setSantriSummary] = useState<ReportSummaryStats>(EMPTY_SUMMARY);
+  const [guruSummary, setGuruSummary] = useState<ReportSummaryStats>(EMPTY_SUMMARY);
+
   const [loading, setLoading] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -55,219 +130,142 @@ export const LaporanStatistikPage: React.FC = () => {
     setTimeout(() => setFeedback(null), 4000);
   };
 
-  // Set date ranges according to presets
-  const handlePresetChange = (preset: 'today' | 'week' | 'month') => {
-    setDateRangePreset(preset);
-    const today = new Date();
-    const endStr = today.toISOString().split('T')[0];
-    setEndDate(endStr);
+  const [baseYear] = useState<number>(() => new Date().getFullYear());
+  const yearOptions = React.useMemo(
+    () => Array.from({ length: 7 }, (_, i) => baseYear - 3 + i),
+    [baseYear]
+  );
 
-    if (preset === 'today') {
-      setStartDate(endStr);
-    } else if (preset === 'week') {
-      const d = new Date();
-      d.setDate(d.getDate() - 7);
-      setStartDate(d.toISOString().split('T')[0]);
-    } else if (preset === 'month') {
-      const d = new Date();
-      d.setDate(d.getDate() - 30);
-      setStartDate(d.toISOString().split('T')[0]);
-    }
-  };
+  const buildQueryString = useCallback(
+    (roleOverride?: 'santri' | 'guru', extra?: Record<string, string>) => {
+      const targetRole = roleOverride || activeCategory;
+      const params = new URLSearchParams();
+      params.set('period', period);
+      params.set('role', targetRole);
+
+      if (period === 'harian' || period === 'mingguan') {
+        params.set('date', selectedDate);
+      } else if (period === 'bulanan') {
+        params.set('month', String(selectedMonth));
+        params.set('year', String(selectedYear));
+      } else if (period === 'semester') {
+        params.set('semester_type', selectedSemesterType);
+        params.set('year', String(selectedYear));
+      } else if (period === 'custom') {
+        params.set('tanggal_mulai', startDate);
+        params.set('tanggal_selesai', endDate);
+      }
+
+      if (targetRole === 'santri' && selectedKelas !== 'all') {
+        params.set('kelas_id', selectedKelas);
+      }
+      if (searchKeyword.trim() && !roleOverride) {
+        params.set('search', searchKeyword.trim());
+      }
+      if (extra) {
+        Object.entries(extra).forEach(([k, v]) => params.set(k, v));
+      }
+      return params.toString();
+    },
+    [
+      activeCategory,
+      period,
+      selectedDate,
+      selectedMonth,
+      selectedYear,
+      selectedSemesterType,
+      startDate,
+      endDate,
+      selectedKelas,
+      searchKeyword,
+    ]
+  );
 
   // Fetch initial classes
   useEffect(() => {
-    api.get<ApiResponse<Kelas[]>>('/kelas/?per_page=50')
+    api
+      .get<ApiResponse<Kelas[]>>('/kelas/?per_page=50')
       .then((res) => {
         if (res && res.data) setKelasList(res.data);
       })
       .catch((err) => console.error('Gagal mengambil kelas:', err));
   }, []);
 
-  // Fetch report data
-  const fetchData = async () => {
+  // Fetch synchronized report summary & preview rows from backend
+  const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      let santriUrl = `/presensi-santri/?per_page=100&tanggal_mulai=${startDate}&tanggal_selesai=${endDate}`;
-      if (selectedKelas !== 'all') santriUrl += `&kelas_id=${selectedKelas}`;
+      const activeQs = buildQueryString(undefined);
+      const otherRole: 'santri' | 'guru' = activeCategory === 'santri' ? 'guru' : 'santri';
+      const otherQs = buildQueryString(otherRole);
 
-      const [resSantri, resGuru] = await Promise.all([
-        api.get<ApiResponse<PresensiRecord[]>>(santriUrl).catch(() => ({ data: [] })),
-        api.get<ApiResponse<AbsensiGuruRecord[]>>(`/presensi-guru/?per_page=100`).catch(() => ({ data: [] })),
+      const [activeRes, otherRes] = await Promise.all([
+        api.get<ReportSummaryApiResponse>(`/reports/summary?${activeQs}`),
+        api.get<ReportSummaryApiResponse>(`/reports/summary?${otherQs}`).catch(() => null),
       ]);
 
-      setSantriData(resSantri.data || []);
-      setGuruData(resGuru.data || []);
-    } catch (err) {
+      setActiveReport(activeRes);
+      if (activeCategory === 'santri') {
+        setSantriSummary(activeRes?.summary || EMPTY_SUMMARY);
+        if (otherRes?.summary) setGuruSummary(otherRes.summary);
+      } else {
+        setGuruSummary(activeRes?.summary || EMPTY_SUMMARY);
+        if (otherRes?.summary) setSantriSummary(otherRes.summary);
+      }
+    } catch (err: any) {
       console.error('Error fetching laporan data:', err);
+      showToast('error', err?.message || 'Gagal memuat data rekapitulasi laporan');
     } finally {
       setLoading(false);
     }
-  };
+  }, [buildQueryString, activeCategory]);
 
   useEffect(() => {
     fetchData();
-  }, [startDate, endDate, selectedKelas]);
+  }, [fetchData]);
 
-  // Compute calculated statistics
-  const stats: SummaryStats = React.useMemo(() => {
-    const totalSantriRecords = santriData.length;
-    const hadir = santriData.filter((r) => r.status === 'hadir').length;
-    const terlambat = santriData.filter((r) => r.status === 'terlambat').length;
-    const izin = santriData.filter((r) => r.status === 'izin').length;
-    const sakit = santriData.filter((r) => r.status === 'sakit').length;
-    const alpa = santriData.filter((r) => r.status === 'tidak_hadir').length;
-    const masuk = hadir + terlambat;
-    const persentaseSantri = totalSantriRecords > 0 ? Math.round((masuk / totalSantriRecords) * 100) : 0;
-
-    const totalGuruRecords = guruData.length;
-    const guruHadir = guruData.filter((r) => r.status === 'hadir' || r.status === 'terlambat').length;
-    const persentaseGuru = totalGuruRecords > 0 ? Math.round((guruHadir / totalGuruRecords) * 100) : 0;
-
-    const scores = santriData
-      .map((r) => r.similarity_score || r.confidence_score)
-      .filter((s): s is number => typeof s === 'number' && s > 0);
-    const avgAi = (totalSantriRecords > 0 && scores.length > 0)
-      ? (scores.reduce((a, b) => a + b, 0) / scores.length) * 100
-      : 0;
-
-    return {
-      totalSantri: totalSantriRecords,
-      santriHadir: hadir,
-      santriTerlambat: terlambat,
-      santriIzin: izin,
-      santriSakit: sakit,
-      santriAlpa: alpa,
-      persentaseSantri,
-      totalGuru: totalGuruRecords,
-      guruHadir,
-      persentaseGuru,
-      avgAiConfidence: scores.length > 0 ? Math.round(avgAi * 10) / 10 : 0,
-    };
-  }, [santriData, guruData]);
-
-  // Client-Side Export to CSV
-  // Client-Side Export to CSV (Format Siap Cetak Sesuai Standar Mutlak)
-  const handleExportCSV = () => {
+  // Backend-synchronized Export (CSV / PDF)
+  const handleBackendExport = async (format: 'csv' | 'pdf') => {
     try {
       setExporting(true);
-      let csvContent = '\uFEFF'; // UTF-8 BOM for Microsoft Excel
+      const qs = buildQueryString(undefined, { format });
+      const { blob, filename } = await api.downloadBlob(`/reports/export?${qs}`);
 
-      const kelasNamaStr = selectedKelas === 'all'
-        ? 'Semua Kelas'
-        : (kelasList.find((k) => String(k.id) === selectedKelas)?.nama_kelas || 'Kelas Terpilih');
-      
-      const filterLabel = dateRangePreset === 'today'
-        ? 'REKAP HARIAN'
-        : dateRangePreset === 'month'
-        ? 'REKAP BULANAN'
-        : 'REKAP BULANAN / TAHUNAN';
-
-      const cetakTime = new Date().toLocaleString('id-ID', {
-        day: '2-digit', month: 'long', year: 'numeric',
-        hour: '2-digit', minute: '2-digit', second: '2-digit',
-      }) + ' WIB';
-
-      const periodeDetail = `${startDate} s/d ${endDate}`;
-
-      if (activeCategory === 'santri') {
-        const lines: string[] = [
-          `"JUDUL LAPORAN: REKAPITULASI PRESENSI KBM SANTRI (${filterLabel})"`,
-          `"HARI / TANGGAL / BULAN / TAHUN: ${periodeDetail}"`,
-          `"KELAS / ROMBEL: ${kelasNamaStr}"`,
-          `"TANGGAL CETAK: ${cetakTime}"`,
-          '', // 1 baris kosong
-          '"No","NIS","Nama Santri","Kelas","Hari/Tanggal","Jam Deteksi Masuk","Status Kehadiran","Keterangan"',
-        ];
-
-        let hadirCount = 0;
-        let izinCount = 0;
-        let sakitCount = 0;
-        let alpaCount = 0;
-
-        filteredSantri.forEach((r, idx) => {
-          const stat = (r.status || 'HADIR').toUpperCase();
-          if (stat === 'HADIR' || stat === 'TERLAMBAT') hadirCount++;
-          else if (stat === 'IZIN') izinCount++;
-          else if (stat === 'SAKIT') sakitCount++;
-          else alpaCount++;
-
-          const jamMasuk = r.waktu_masuk ? new Date(r.waktu_masuk).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB' : '-';
-          const ket = r.catatan || (r.similarity_score ? `ArcFace AI (${(r.similarity_score * 100).toFixed(1)}%)` : 'CCTV Presensi');
-
-          lines.push(
-            `${idx + 1},"${r.santri_nis || '-'}","${r.santri_nama || '-'}","${r.kelas_nama || kelasNamaStr}","${r.tanggal}","${jamMasuk}","${stat}","${ket}"`
-          );
-        });
-
-        // Ringkasan Total di Bawah Tabel
-        lines.push('');
-        lines.push('"RINGKASAN TOTAL REKAPITULASI PRESENSI KBM"');
-        lines.push(`"Total Hadir",${hadirCount}`);
-        lines.push(`"Total Izin",${izinCount}`);
-        lines.push(`"Total Sakit",${sakitCount}`);
-        lines.push(`"Total Alpa",${alpaCount}`);
-        lines.push(`"Total Keseluruhan Log",${filteredSantri.length}`);
-
-        csvContent += lines.join('\r\n');
-      } else {
-        const lines: string[] = [
-          `"JUDUL LAPORAN: REKAPITULASI PRESENSI GURU / ASATIDZ (${filterLabel})"`,
-          `"PERIODE: ${periodeDetail}"`,
-          `"TANGGAL CETAK: ${cetakTime}"`,
-          '',
-          '"No","Tanggal","Waktu Presensi","Nama Guru","Status Kehadiran","Koordinat","Catatan"',
-        ];
-
-        filteredGuru.forEach((r, idx) => {
-          const jam = r.waktu ? new Date(r.waktu).toLocaleTimeString('id-ID') : '-';
-          const koordinat = r.latitude && r.longitude ? `${r.latitude}, ${r.longitude}` : '-';
-          lines.push(
-            `${idx + 1},"${r.tanggal}","${jam}","${r.guru_nama || 'Asatidz'}","${r.status.toUpperCase()}","${koordinat}","${r.catatan || '-'}"`
-          );
-        });
-
-        csvContent += lines.join('\r\n');
-      }
-
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.setAttribute('href', url);
-      link.setAttribute('download', `Rekap_Presensi_${activeCategory.toUpperCase()}_${startDate}_sd_${endDate}.csv`);
+      link.href = url;
+      const fallbackName = `Rekap_Presensi_${activeCategory.toUpperCase()}_${period.toUpperCase()}_${
+        activeReport?.metadata?.start_date || selectedDate
+      }.${format}`;
+      link.setAttribute('download', filename || fallbackName);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      URL.revokeObjectURL(url);
 
-      showToast('success', `Laporan siap cetak (${activeCategory.toUpperCase()}) berhasil diekspor ke CSV.`);
+      showToast(
+        'success',
+        `Laporan ${period.toUpperCase()} (${activeCategory.toUpperCase()}) berhasil diekspor ke ${format.toUpperCase()}.`
+      );
     } catch (err: any) {
-      showToast('error', `Gagal mengekspor data: ${err.message}`);
+      showToast('error', `Gagal mengekspor ${format.toUpperCase()}: ${err?.message || 'Kesalahan server'}`);
     } finally {
       setExporting(false);
     }
   };
 
-  // Client-Side Export to Excel Siap Cetak (Print-Ready)
+  // Client-Side Print-Ready Excel (.xls) aligned with active columns & rows
   const handleExportExcel = () => {
     try {
       setExporting(true);
+      const meta = activeReport?.metadata;
+      const cols = activeReport?.columns || [];
+      const rowData = activeReport?.rows || [];
+      const sum = activeReport?.summary || EMPTY_SUMMARY;
 
-      const kelasNamaStr = selectedKelas === 'all'
-        ? 'Semua Kelas'
-        : (kelasList.find((k) => String(k.id) === selectedKelas)?.nama_kelas || 'Kelas Terpilih');
-      
-      const filterLabel = dateRangePreset === 'today'
-        ? 'REKAP HARIAN'
-        : dateRangePreset === 'month'
-        ? 'REKAP BULANAN'
-        : 'REKAP BULANAN / TAHUNAN';
-
-      const cetakTime = new Date().toLocaleString('id-ID', {
-        day: '2-digit', month: 'long', year: 'numeric',
-        hour: '2-digit', minute: '2-digit', second: '2-digit',
-      }) + ' WIB';
-
-      const periodeDetail = `${startDate} s/d ${endDate}`;
+      const kelasNamaStr = meta?.kelas_nama || 'Semua Kelas';
+      const periodeDetail = meta ? `${meta.start_date} s/d ${meta.end_date}` : `${startDate} s/d ${endDate}`;
+      const cetakTime = meta?.tanggal_cetak || new Date().toLocaleString('id-ID') + ' WIB';
 
       let tableHtml = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
       <head>
@@ -280,7 +278,6 @@ export const LaporanStatistikPage: React.FC = () => {
           table { border-collapse: collapse; width: 100%; margin-top: 15px; }
           th { background-color: #064E3B; color: #ffffff; padding: 10px 8px; border: 1px solid #042f24; font-size: 10pt; text-align: left; }
           td { padding: 8px; border: 1px solid #cbd5e1; font-size: 10pt; }
-          .text-center { text-align: center; }
           .summary-card { margin-top: 25px; border-collapse: collapse; width: 350px; }
           .summary-card th { background-color: #065F46; color: white; padding: 8px; font-size: 10pt; }
           .summary-card td { padding: 6px 10px; border: 1px solid #cbd5e1; font-size: 10pt; }
@@ -288,120 +285,52 @@ export const LaporanStatistikPage: React.FC = () => {
       </head>
       <body>
         <div class="header-box">
-          <div class="title">REKAPITULASI PRESENSI KBM SANTRI (${filterLabel})</div>
-          <div class="meta"><b>HARI / TANGGAL / BULAN / TAHUN:</b> ${periodeDetail}</div>
+          <div class="title">REKAPITULASI PRESENSI ${activeCategory.toUpperCase()} (${(meta?.period_label || period).toUpperCase()})</div>
+          <div class="meta"><b>PERIODE / TANGGAL:</b> ${periodeDetail}</div>
+          <div class="meta"><b>BULAN / TAHUN / SEMESTER:</b> ${meta?.bulan || '-'} / ${meta?.tahun || '-'} / ${meta?.semester || '-'}</div>
           <div class="meta"><b>KELAS / ROMBEL:</b> ${kelasNamaStr}</div>
           <div class="meta"><b>TANGGAL CETAK:</b> ${cetakTime}</div>
         </div>
+        <table>
+          <thead>
+            <tr>${cols.map((c) => `<th>${c}</th>`).join('')}</tr>
+          </thead>
+          <tbody>
+            ${rowData
+              .map(
+                (r) =>
+                  `<tr>${r
+                    .map((cell) => `<td>${cell === null || cell === undefined ? '-' : String(cell)}</td>`)
+                    .join('')}</tr>`
+              )
+              .join('')}
+          </tbody>
+        </table>
         <br/>
-      `;
-
-      if (activeCategory === 'santri') {
-        tableHtml += `
-          <table>
-            <thead>
-              <tr>
-                <th class="text-center" style="width: 40px;">No</th>
-                <th style="width: 120px;">NIS</th>
-                <th style="width: 220px;">Nama Santri</th>
-                <th style="width: 120px;">Kelas</th>
-                <th style="width: 130px;">Hari/Tanggal</th>
-                <th style="width: 130px;">Jam Deteksi Masuk</th>
-                <th style="width: 110px;">Status Kehadiran</th>
-                <th>Keterangan</th>
-              </tr>
-            </thead>
-            <tbody>
-        `;
-
-        let hadirCount = 0;
-        let izinCount = 0;
-        let sakitCount = 0;
-        let alpaCount = 0;
-
-        filteredSantri.forEach((r, idx) => {
-          const stat = (r.status || 'HADIR').toUpperCase();
-          if (stat === 'HADIR' || stat === 'TERLAMBAT') hadirCount++;
-          else if (stat === 'IZIN') izinCount++;
-          else if (stat === 'SAKIT') sakitCount++;
-          else alpaCount++;
-
-          const jamMasuk = r.waktu_masuk ? new Date(r.waktu_masuk).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + ' WIB' : '-';
-          const ket = r.catatan || (r.similarity_score ? `ArcFace AI (${(r.similarity_score * 100).toFixed(1)}%)` : 'CCTV Presensi');
-
-          tableHtml += `
-            <tr>
-              <td class="text-center">${idx + 1}</td>
-              <td style="mso-number-format:'\\@';">${r.santri_nis || '-'}</td>
-              <td><b>${r.santri_nama || '-'}</b></td>
-              <td>${r.kelas_nama || kelasNamaStr}</td>
-              <td>${r.tanggal}</td>
-              <td>${jamMasuk}</td>
-              <td><b>${stat}</b></td>
-              <td>${ket}</td>
-            </tr>
-          `;
-        });
-
-        tableHtml += `
-            </tbody>
-          </table>
-          <br/>
-          <table class="summary-card">
-            <thead>
-              <tr><th colspan="2">RINGKASAN TOTAL KEHADIRAN</th></tr>
-            </thead>
-            <tbody>
-              <tr><td>Total Hadir / Masuk</td><td><b>${hadirCount}</b></td></tr>
-              <tr><td>Total Izin</td><td><b>${izinCount}</b></td></tr>
-              <tr><td>Total Sakit</td><td><b>${sakitCount}</b></td></tr>
-              <tr><td>Total Alpa</td><td><b>${alpaCount}</b></td></tr>
-              <tr style="background:#f1f5f9;"><td><b>Total Akumulasi Log</b></td><td><b>${filteredSantri.length}</b></td></tr>
-            </tbody>
-          </table>
-        `;
-      } else {
-        tableHtml += `
-          <table>
-            <thead>
-              <tr>
-                <th class="text-center">No</th>
-                <th>Tanggal</th>
-                <th>Waktu</th>
-                <th>Nama Guru / Asatidz</th>
-                <th>Status</th>
-                <th>Koordinat GPS</th>
-                <th>Catatan</th>
-              </tr>
-            </thead>
-            <tbody>
-        `;
-        filteredGuru.forEach((r, idx) => {
-          tableHtml += `
-            <tr>
-              <td class="text-center">${idx + 1}</td>
-              <td>${r.tanggal}</td>
-              <td>${r.waktu ? new Date(r.waktu).toLocaleTimeString('id-ID') : '-'}</td>
-              <td>${r.guru_nama || 'Asatidz'}</td>
-              <td><b>${r.status.toUpperCase()}</b></td>
-              <td>${r.latitude && r.longitude ? `${r.latitude}, ${r.longitude}` : '-'}</td>
-              <td>${r.catatan || '-'}</td>
-            </tr>
-          `;
-        });
-        tableHtml += `</tbody></table>`;
-      }
-
-      tableHtml += `</body></html>`;
+        <table class="summary-card">
+          <thead><tr><th colspan="2">RINGKASAN TOTAL KEHADIRAN</th></tr></thead>
+          <tbody>
+            <tr><td>Total Hadir / Masuk</td><td><b>${sum.hadir}</b></td></tr>
+            <tr><td>Total Izin</td><td><b>${sum.izin}</b></td></tr>
+            <tr><td>Total Sakit</td><td><b>${sum.sakit}</b></td></tr>
+            <tr><td>Total Alfa</td><td><b>${sum.alfa}</b></td></tr>
+            <tr style="background:#f1f5f9;"><td><b>Total Akumulasi Log</b></td><td><b>${sum.total_records}</b></td></tr>
+          </tbody>
+        </table>
+      </body></html>`;
 
       const blob = new Blob([tableHtml], { type: 'application/vnd.ms-excel;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.setAttribute('href', url);
-      link.setAttribute('download', `Laporan_Siap_Cetak_${activeCategory.toUpperCase()}_${startDate}_sd_${endDate}.xls`);
+      link.setAttribute(
+        'download',
+        `Laporan_Siap_Cetak_${activeCategory.toUpperCase()}_${period.toUpperCase()}_${meta?.start_date || selectedDate}.xls`
+      );
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      URL.revokeObjectURL(url);
 
       showToast('success', `Dokumen siap cetak Excel (${activeCategory.toUpperCase()}) berhasil diunduh.`);
     } catch (err: any) {
@@ -411,25 +340,23 @@ export const LaporanStatistikPage: React.FC = () => {
     }
   };
 
-  // Filter lists with search keyword
-  const filteredSantri = santriData.filter((r) => {
-    if (!searchKeyword.trim()) return true;
-    const kw = searchKeyword.toLowerCase();
-    return (
-      (r.santri_nama && r.santri_nama.toLowerCase().includes(kw)) ||
-      (r.santri_nis && r.santri_nis.toLowerCase().includes(kw)) ||
-      (r.kelas_nama && r.kelas_nama.toLowerCase().includes(kw))
-    );
-  });
+  const columns = activeReport?.columns || [];
+  const rows = activeReport?.rows || [];
+  const activeSummary = activeReport?.summary || EMPTY_SUMMARY;
+  const activeMeta = activeReport?.metadata;
 
-  const filteredGuru = guruData.filter((r) => {
-    if (!searchKeyword.trim()) return true;
-    const kw = searchKeyword.toLowerCase();
-    return (
-      (r.guru_nama && r.guru_nama.toLowerCase().includes(kw)) ||
-      (r.catatan && r.catatan.toLowerCase().includes(kw))
-    );
-  });
+  const renderStatusBadge = (val: string) => {
+    const upper = val.toUpperCase();
+    const cls =
+      upper === 'HADIR'
+        ? 'badge-emerald'
+        : upper === 'TERLAMBAT'
+        ? 'badge-gold'
+        : upper === 'ALFA' || upper === 'TIDAK_HADIR'
+        ? 'badge-danger'
+        : 'badge-secondary';
+    return <span className={`badge ${cls}`}>{upper}</span>;
+  };
 
   return (
     <div className="animate-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
@@ -488,12 +415,12 @@ export const LaporanStatistikPage: React.FC = () => {
             </h1>
           </div>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem', margin: 0 }}>
-            Analitik tren kehadiran santri & asatidz, metrik akurasi biometrik AI, serta ekspor file laporan formal.
+            Filter Harian, Mingguan, Bulanan, hingga Semester dengan ekspor PDF & CSV tersinkronisasi backend.
           </p>
         </div>
 
         {/* Export Buttons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <button
             onClick={fetchData}
             disabled={loading}
@@ -506,7 +433,25 @@ export const LaporanStatistikPage: React.FC = () => {
           </button>
 
           <button
-            onClick={handleExportCSV}
+            data-testid="export-pdf-btn"
+            onClick={() => handleBackendExport('pdf')}
+            disabled={exporting || loading}
+            className="btn btn-primary"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              backgroundColor: '#b91c1c',
+              borderColor: '#b91c1c',
+            }}
+          >
+            <FileDown size={16} />
+            Ekspor PDF
+          </button>
+
+          <button
+            data-testid="export-csv-btn"
+            onClick={() => handleBackendExport('csv')}
             disabled={exporting || loading}
             className="btn btn-secondary"
             style={{
@@ -522,6 +467,7 @@ export const LaporanStatistikPage: React.FC = () => {
           </button>
 
           <button
+            data-testid="export-excel-btn"
             onClick={handleExportExcel}
             disabled={exporting || loading}
             className="btn btn-primary"
@@ -564,17 +510,16 @@ export const LaporanStatistikPage: React.FC = () => {
             </span>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '2px' }}>
               <span style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--text-main)' }}>
-                {stats.persentaseSantri}%
+                {santriSummary.persentase_kehadiran}%
               </span>
               <span style={{ fontSize: '0.82rem', color: 'var(--emerald-700)', fontWeight: 600 }}>
-                {stats.santriHadir + stats.santriTerlambat} / {stats.totalSantri}
+                {santriSummary.hadir} / {santriSummary.total_records}
               </span>
             </div>
-            {/* Progress Bar */}
             <div style={{ width: '100%', height: '6px', background: '#e2e8f0', borderRadius: '4px', marginTop: '8px', overflow: 'hidden' }}>
               <div
                 style={{
-                  width: `${stats.persentaseSantri}%`,
+                  width: `${santriSummary.persentase_kehadiran}%`,
                   height: '100%',
                   background: 'var(--emerald-600)',
                   borderRadius: '4px',
@@ -607,16 +552,16 @@ export const LaporanStatistikPage: React.FC = () => {
             </span>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '2px' }}>
               <span style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--text-main)' }}>
-                {stats.persentaseGuru}%
+                {guruSummary.persentase_kehadiran}%
               </span>
               <span style={{ fontSize: '0.82rem', color: 'var(--gold-700)', fontWeight: 600 }}>
-                {stats.guruHadir} tercatat
+                {guruSummary.hadir} / {guruSummary.total_records} tercatat
               </span>
             </div>
             <div style={{ width: '100%', height: '6px', background: '#e2e8f0', borderRadius: '4px', marginTop: '8px', overflow: 'hidden' }}>
               <div
                 style={{
-                  width: `${stats.persentaseGuru}%`,
+                  width: `${guruSummary.persentase_kehadiran}%`,
                   height: '100%',
                   background: 'var(--gold-500)',
                   borderRadius: '4px',
@@ -649,18 +594,24 @@ export const LaporanStatistikPage: React.FC = () => {
             </span>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '2px' }}>
               <span style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--text-main)' }}>
-                {stats.totalSantri === 0 || stats.avgAiConfidence === 0 ? '0%' : `${stats.avgAiConfidence}%`}
+                {santriSummary.total_records === 0 || santriSummary.avg_ai_confidence === 0
+                  ? '0%'
+                  : `${santriSummary.avg_ai_confidence}%`}
               </span>
               <span
-                className={`badge ${stats.totalSantri > 0 && stats.avgAiConfidence > 0 ? 'badge-emerald' : 'badge-slate'}`}
+                className={`badge ${
+                  santriSummary.total_records > 0 && santriSummary.avg_ai_confidence > 0
+                    ? 'badge-emerald'
+                    : 'badge-slate'
+                }`}
                 style={{ fontSize: '0.72rem' }}
               >
-                {stats.totalSantri > 0 && stats.avgAiConfidence > 0 ? 'Cosine High' : 'N/A'}
+                {santriSummary.total_records > 0 && santriSummary.avg_ai_confidence > 0 ? 'Cosine High' : 'N/A'}
               </span>
             </div>
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              {stats.totalSantri > 0 && stats.avgAiConfidence > 0
-                ? 'Threshold matching \u2265 0.60'
+              {santriSummary.total_records > 0 && santriSummary.avg_ai_confidence > 0
+                ? 'Threshold matching >= 0.60'
                 : 'Belum ada transaksi absensi terdata'}
             </span>
           </div>
@@ -689,20 +640,22 @@ export const LaporanStatistikPage: React.FC = () => {
             </span>
             <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '2px' }}>
               <span style={{ fontSize: '1.8rem', fontWeight: 800, color: 'var(--text-main)' }}>
-                {stats.totalSantri + stats.totalGuru}
+                {activeSummary.total_records}
               </span>
               <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-                Transaksi
+                Log ({activeSummary.total_unik} {activeCategory === 'santri' ? 'Santri' : 'Guru'})
               </span>
             </div>
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-              Presensi otomatis CCTV & Mobile
+              {activeMeta
+                ? `${activeMeta.period_label} • ${activeMeta.semester}`
+                : 'Presensi otomatis CCTV & Mobile'}
             </span>
           </div>
         </div>
       </div>
 
-      {/* Filter and Range Selector Bar */}
+      {/* Filter and Period Selector Bar */}
       <div
         className="card"
         style={{
@@ -721,59 +674,160 @@ export const LaporanStatistikPage: React.FC = () => {
             gap: '12px',
           }}
         >
-          {/* Preset Buttons */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          {/* Period Mode Buttons: Harian, Mingguan, Bulanan, Semester, Custom */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-secondary)', marginRight: '6px' }}>
-              Rentang Waktu:
+              Periode Laporan:
             </span>
-            <button
-              onClick={() => handlePresetChange('today')}
-              className={`btn btn-sm ${dateRangePreset === 'today' ? 'btn-primary' : 'btn-secondary'}`}
-            >
-              Hari Ini
-            </button>
-            <button
-              onClick={() => handlePresetChange('week')}
-              className={`btn btn-sm ${dateRangePreset === 'week' ? 'btn-primary' : 'btn-secondary'}`}
-            >
-              7 Hari Terakhir
-            </button>
-            <button
-              onClick={() => handlePresetChange('month')}
-              className={`btn btn-sm ${dateRangePreset === 'month' ? 'btn-primary' : 'btn-secondary'}`}
-            >
-              30 Hari Terakhir
-            </button>
+            {(
+              [
+                { key: 'harian', label: 'Harian' },
+                { key: 'mingguan', label: 'Mingguan' },
+                { key: 'bulanan', label: 'Bulanan' },
+                { key: 'semester', label: 'Semester' },
+                { key: 'custom', label: 'Rentang Kustom' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                data-testid={`report-period-${opt.key}`}
+                onClick={() => setPeriod(opt.key)}
+                className={`btn btn-sm ${period === opt.key ? 'btn-primary' : 'btn-secondary'}`}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
 
-          {/* Date Picker Range */}
+          {/* Dynamic Filter Parameter Controls per Period */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Calendar size={15} style={{ color: 'var(--text-secondary)' }} />
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => {
-                  setStartDate(e.target.value);
-                  setDateRangePreset('custom');
-                }}
-                className="form-control"
-                style={{ padding: '6px 10px', fontSize: '0.88rem' }}
-              />
-            </div>
-            <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>s/d</span>
-            <input
-              type="date"
-              value={endDate}
-              onChange={(e) => {
-                setEndDate(e.target.value);
-                setDateRangePreset('custom');
-              }}
-              className="form-control"
-              style={{ padding: '6px 10px', fontSize: '0.88rem' }}
-            />
+            {(period === 'harian' || period === 'mingguan') && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Calendar size={15} style={{ color: 'var(--text-secondary)' }} />
+                <span style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                  {period === 'harian' ? 'Tanggal:' : 'Pekan Tanggal:'}
+                </span>
+                <input
+                  data-testid="report-date-input"
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => setSelectedDate(e.target.value)}
+                  className="form-control"
+                  style={{ padding: '6px 10px', fontSize: '0.88rem' }}
+                />
+              </div>
+            )}
+
+            {period === 'bulanan' && (
+              <>
+                <select
+                  data-testid="report-month-select"
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                  className="form-control"
+                  style={{ padding: '6px 10px', fontSize: '0.88rem', minWidth: '140px' }}
+                >
+                  {MONTH_OPTIONS.map((m) => (
+                    <option key={m.value} value={m.value}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  data-testid="report-year-select"
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(Number(e.target.value))}
+                  className="form-control"
+                  style={{ padding: '6px 10px', fontSize: '0.88rem', minWidth: '100px' }}
+                >
+                  {yearOptions.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+
+            {period === 'semester' && (
+              <>
+                <select
+                  data-testid="report-semester-select"
+                  value={selectedSemesterType}
+                  onChange={(e) => setSelectedSemesterType(e.target.value as 'ganjil' | 'genap')}
+                  className="form-control"
+                  style={{ padding: '6px 10px', fontSize: '0.88rem', minWidth: '160px' }}
+                >
+                  <option value="ganjil">Semester Ganjil (Jul-Des)</option>
+                  <option value="genap">Semester Genap (Jan-Jun)</option>
+                </select>
+                <select
+                  data-testid="report-year-select"
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(Number(e.target.value))}
+                  className="form-control"
+                  style={{ padding: '6px 10px', fontSize: '0.88rem', minWidth: '100px' }}
+                >
+                  {yearOptions.map((y) => (
+                    <option key={y} value={y}>
+                      Tahun {y}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
+
+            {period === 'custom' && (
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Calendar size={15} style={{ color: 'var(--text-secondary)' }} />
+                  <input
+                    data-testid="report-start-date-input"
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="form-control"
+                    style={{ padding: '6px 10px', fontSize: '0.88rem' }}
+                  />
+                </div>
+                <span style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>s/d</span>
+                <input
+                  data-testid="report-end-date-input"
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="form-control"
+                  style={{ padding: '6px 10px', fontSize: '0.88rem' }}
+                />
+              </>
+            )}
           </div>
         </div>
+
+        {/* Active Scope Info Pill */}
+        {activeMeta && (
+          <div
+            data-testid="report-scope-summary"
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: '12px',
+              fontSize: '0.8rem',
+              color: 'var(--emerald-900)',
+              backgroundColor: 'rgba(13, 92, 58, 0.06)',
+              border: '1px solid rgba(13, 92, 58, 0.14)',
+              borderRadius: '10px',
+              padding: '8px 14px',
+              fontWeight: 600,
+            }}
+          >
+            <span>Periode: {activeMeta.period_label}</span>
+            <span>• Rentang: {activeMeta.start_date} s/d {activeMeta.end_date}</span>
+            {activeMeta.hari !== '-' && <span>• Hari: {activeMeta.hari}</span>}
+            <span>• Bulan: {activeMeta.bulan}</span>
+            <span>• {activeMeta.semester}</span>
+          </div>
+        )}
 
         {/* Secondary Filter: Kelas, Search & Entity Selector */}
         <div
@@ -790,20 +844,22 @@ export const LaporanStatistikPage: React.FC = () => {
           {/* Category Tabs: Santri vs Guru */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <button
+              data-testid="report-role-santri"
               onClick={() => setActiveCategory('santri')}
               className={`btn btn-sm ${activeCategory === 'santri' ? 'btn-primary' : 'btn-secondary'}`}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
               <Users size={14} />
-              Presensi Santri ({filteredSantri.length})
+              Presensi Santri ({santriSummary.total_records})
             </button>
             <button
+              data-testid="report-role-guru"
               onClick={() => setActiveCategory('guru')}
               className={`btn btn-sm ${activeCategory === 'guru' ? 'btn-primary' : 'btn-secondary'}`}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
             >
               <GraduationCap size={14} />
-              Presensi Asatidz ({filteredGuru.length})
+              Presensi Asatidz ({guruSummary.total_records})
             </button>
           </div>
 
@@ -811,6 +867,7 @@ export const LaporanStatistikPage: React.FC = () => {
             {/* Kelas filter (only for Santri) */}
             {activeCategory === 'santri' && (
               <select
+                data-testid="report-kelas-select"
                 value={selectedKelas}
                 onChange={(e) => setSelectedKelas(e.target.value)}
                 className="form-control"
@@ -833,7 +890,7 @@ export const LaporanStatistikPage: React.FC = () => {
               />
               <input
                 type="text"
-                placeholder={activeCategory === 'santri' ? 'Cari nama / NIS...' : 'Cari nama guru...'}
+                placeholder={activeCategory === 'santri' ? 'Cari santri / guru / NIS...' : 'Cari nama guru / NIP...'}
                 value={searchKeyword}
                 onChange={(e) => setSearchKeyword(e.target.value)}
                 className="form-control"
@@ -845,48 +902,46 @@ export const LaporanStatistikPage: React.FC = () => {
       </div>
 
       {/* Attendance Distribution Mini Badges */}
-      {activeCategory === 'santri' && (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
-            gap: '12px',
-          }}
-        >
-          <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid var(--emerald-600)' }}>
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>HADIR TEPAT</span>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--emerald-800)' }}>
-              {stats.santriHadir}
-            </div>
-          </div>
-          <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid var(--gold-500)' }}>
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>TERLAMBAT</span>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--gold-700)' }}>
-              {stats.santriTerlambat}
-            </div>
-          </div>
-          <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid #3b82f6' }}>
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>IZIN RESMI</span>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#1d4ed8' }}>
-              {stats.santriIzin}
-            </div>
-          </div>
-          <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid #8b5cf6' }}>
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>SAKIT</span>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#6d28d9' }}>
-              {stats.santriSakit}
-            </div>
-          </div>
-          <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid var(--danger-color)' }}>
-            <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>TIDAK HADIR / ALPA</span>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--danger-color)' }}>
-              {stats.santriAlpa}
-            </div>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+          gap: '12px',
+        }}
+      >
+        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid var(--emerald-600)' }}>
+          <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>HADIR TEPAT</span>
+          <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--emerald-800)' }}>
+            {activeSummary.hadir_tepat}
           </div>
         </div>
-      )}
+        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid var(--gold-500)' }}>
+          <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>TERLAMBAT</span>
+          <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--gold-700)' }}>
+            {activeSummary.terlambat}
+          </div>
+        </div>
+        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid #3b82f6' }}>
+          <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>IZIN RESMI</span>
+          <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#1d4ed8' }}>
+            {activeSummary.izin}
+          </div>
+        </div>
+        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid #8b5cf6' }}>
+          <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>SAKIT</span>
+          <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#6d28d9' }}>
+            {activeSummary.sakit}
+          </div>
+        </div>
+        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid var(--danger-color)' }}>
+          <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>TIDAK HADIR / ALFA</span>
+          <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--danger-color)' }}>
+            {activeSummary.alfa}
+          </div>
+        </div>
+      </div>
 
-      {/* Main Table Preview */}
+      {/* Main Dynamic Table Preview (exact sync with CSV & PDF export columns) */}
       <div className="card" style={{ overflow: 'hidden' }}>
         <div
           style={{
@@ -895,197 +950,100 @@ export const LaporanStatistikPage: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-main)' }}>
-              {activeCategory === 'santri' ? 'Tabel Rincian Presensi Santri' : 'Tabel Rincian Presensi Asatidz'}
+              {activeCategory === 'santri'
+                ? `Tabel Rincian Presensi Santri (${activeMeta?.period_label || period})`
+                : `Tabel Rincian Presensi Asatidz (${activeMeta?.period_label || period})`}
             </h3>
-            <span className="badge badge-emerald">
-              {activeCategory === 'santri' ? filteredSantri.length : filteredGuru.length} Baris
-            </span>
+            <span className="badge badge-emerald">{rows.length} Baris</span>
           </div>
 
           <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-            Menampilkan data periode {startDate} s/d {endDate}
+            Kolom tabel & isi ekspor PDF/CSV tersinkronisasi ({activeMeta?.start_date || selectedDate} s/d{' '}
+            {activeMeta?.end_date || selectedDate})
           </span>
         </div>
 
         <div style={{ overflowX: 'auto' }}>
-          {activeCategory === 'santri' ? (
-            <table className="table" style={{ width: '100%', borderCollapse: 'collapse' }}>
-              <thead>
-                <tr style={{ background: 'rgba(0,0,0,0.02)' }}>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'left' }}>TANGGAL & WAKTU</th>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'left' }}>SANTRI</th>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'left' }}>ROMBEL KELAS</th>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'center' }}>STATUS</th>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'center' }}>AI CONFIDENCE</th>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'left' }}>LOKASI DETEKSI</th>
+          <table data-testid="report-preview-table" className="table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <thead>
+              <tr style={{ background: 'rgba(0,0,0,0.02)' }}>
+                {columns.map((col) => (
+                  <th
+                    key={col}
+                    style={{
+                      padding: '12px 14px',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      textTransform: 'uppercase',
+                      textAlign: ['No', 'Status', 'Hadir', 'Izin', 'Sakit', 'Alfa', '% Hadir'].includes(col)
+                        ? 'center'
+                        : 'left',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {col}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr>
+                  <td colSpan={Math.max(1, columns.length)} style={{ textAlign: 'center', padding: '36px' }}>
+                    <div className="spinner" style={{ margin: '0 auto 12px' }} />
+                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
+                      Memuat rekapitulasi presensi...
+                    </p>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: '36px' }}>
-                      <div className="spinner" style={{ margin: '0 auto 12px' }} />
-                      <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Memuat riwayat presensi...</p>
-                    </td>
-                  </tr>
-                ) : filteredSantri.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: '48px 20px' }}>
-                      <AlertTriangle size={32} style={{ color: 'var(--gold-500)', margin: '0 auto 10px' }} />
-                      <p style={{ fontWeight: 600, color: 'var(--text-main)', margin: '0 0 4px' }}>
-                        Belum ada data
-                      </p>
-                      <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
-                        Coba ubah filter rentang tanggal atau kelas rombel di atas.
-                      </p>
-                    </td>
-                  </tr>
-                ) : (
-                  filteredSantri.map((record) => {
-                    const statusClass =
-                      record.status === 'hadir'
-                        ? 'badge-emerald'
-                        : record.status === 'terlambat'
-                        ? 'badge-gold'
-                        : record.status === 'tidak_hadir'
-                        ? 'badge-danger'
-                        : 'badge-secondary';
-
-                    return (
-                      <tr key={record.id} style={{ borderBottom: '1px solid rgba(0,0,0,0.04)' }}>
-                        <td style={{ padding: '12px 16px' }}>
-                          <div style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--text-main)' }}>
-                            {record.tanggal}
-                          </div>
-                          <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                            {record.waktu_masuk ? new Date(record.waktu_masuk).toLocaleTimeString('id-ID') : '-'}
-                          </div>
-                        </td>
-                        <td style={{ padding: '12px 16px' }}>
-                          <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--text-main)' }}>
-                            {record.santri_nama || `Santri #${record.santri_id}`}
-                          </div>
-                          <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                            NIS: {record.santri_nis || '-'}
-                          </div>
-                        </td>
-                        <td style={{ padding: '12px 16px', fontSize: '0.88rem', color: 'var(--text-main)' }}>
-                          {record.kelas_nama || '-'}
-                        </td>
-                        <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                          <span className={`badge ${statusClass}`} style={{ textTransform: 'capitalize' }}>
-                            {record.status.replace('_', ' ')}
-                          </span>
-                        </td>
-                        <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                          {record.similarity_score ? (
-                            <span
-                              style={{
-                                fontWeight: 700,
-                                fontSize: '0.85rem',
-                                color: record.similarity_score >= 0.7 ? 'var(--emerald-700)' : 'var(--gold-700)',
-                              }}
-                            >
-                              {(record.similarity_score * 100).toFixed(1)}%
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>Manual</span>
-                          )}
-                        </td>
-                        <td style={{ padding: '12px 16px', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                          {record.lokasi_kamera || 'CCTV Utama'}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          ) : (
-            <table className="table" style={{ width: '100%', borderCollapse: 'collapse' }}>
-              <thead>
-                <tr style={{ background: 'rgba(0,0,0,0.02)' }}>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'left' }}>TANGGAL & WAKTU</th>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'left' }}>ASATIDZ / GURU</th>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'center' }}>STATUS</th>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'left' }}>VALIDASI GEOFENCING</th>
-                  <th style={{ padding: '12px 16px', fontSize: '0.82rem', textAlign: 'left' }}>CATATAN / KETERANGAN</th>
+              ) : rows.length === 0 ? (
+                <tr>
+                  <td colSpan={Math.max(1, columns.length)} style={{ textAlign: 'center', padding: '48px 20px' }}>
+                    <AlertTriangle size={32} style={{ color: 'var(--gold-500)', margin: '0 auto 10px' }} />
+                    <p style={{ fontWeight: 600, color: 'var(--text-main)', margin: '0 0 4px' }}>
+                      Belum ada data
+                    </p>
+                    <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+                      Coba ubah filter periode, tanggal/bulan/semester, atau rombel kelas di atas.
+                    </p>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {loading ? (
-                  <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', padding: '36px' }}>
-                      <div className="spinner" style={{ margin: '0 auto 12px' }} />
-                      <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Memuat riwayat asatidz...</p>
-                    </td>
-                  </tr>
-                ) : filteredGuru.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', padding: '48px 20px' }}>
-                      <AlertTriangle size={32} style={{ color: 'var(--gold-500)', margin: '0 auto 10px' }} />
-                      <p style={{ fontWeight: 600, color: 'var(--text-main)', margin: '0 0 4px' }}>
-                        Belum ada data
-                      </p>
-                      <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
-                        Coba ubah filter rentang tanggal di atas.
-                      </p>
-                    </td>
-                  </tr>
-                ) : (
-                  filteredGuru.map((record) => {
-                    const statusClass =
-                      record.status === 'hadir'
-                        ? 'badge-emerald'
-                        : record.status === 'terlambat'
-                        ? 'badge-gold'
-                        : record.status === 'tidak_hadir'
-                        ? 'badge-danger'
-                        : 'badge-secondary';
+              ) : (
+                rows.map((row, rIdx) => (
+                  <tr key={rIdx} style={{ borderBottom: '1px solid rgba(0,0,0,0.04)' }}>
+                    {row.map((cell, cIdx) => {
+                      const colName = columns[cIdx] || '';
+                      const valStr = cell === null || cell === undefined ? '-' : String(cell);
+                      const isCentered = ['No', 'Status', 'Hadir', 'Izin', 'Sakit', 'Alfa', '% Hadir', 'Total Log', 'Total Sesi'].includes(colName);
+                      const isBoldCol = colName.startsWith('Nama') || colName === '% Hadir';
 
-                    return (
-                      <tr key={record.id} style={{ borderBottom: '1px solid rgba(0,0,0,0.04)' }}>
-                        <td style={{ padding: '12px 16px' }}>
-                          <div style={{ fontWeight: 600, fontSize: '0.88rem', color: 'var(--text-main)' }}>
-                            {record.tanggal}
-                          </div>
-                          <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                            {record.waktu ? new Date(record.waktu).toLocaleTimeString('id-ID') : '-'}
-                          </div>
+                      return (
+                        <td
+                          key={cIdx}
+                          style={{
+                            padding: '11px 14px',
+                            fontSize: '0.84rem',
+                            textAlign: isCentered ? 'center' : 'left',
+                            fontWeight: isBoldCol ? 700 : 500,
+                            color: colName === 'Nama Guru' ? 'var(--emerald-800)' : 'var(--text-main)',
+                            whiteSpace: colName === 'Keterangan' ? 'normal' : 'nowrap',
+                          }}
+                        >
+                          {colName === 'Status' ? renderStatusBadge(valStr) : valStr}
                         </td>
-                        <td style={{ padding: '12px 16px' }}>
-                          <div style={{ fontWeight: 700, fontSize: '0.92rem', color: 'var(--text-main)' }}>
-                            {record.guru_nama || `Guru #${record.guru_id}`}
-                          </div>
-                        </td>
-                        <td style={{ padding: '12px 16px', textAlign: 'center' }}>
-                          <span className={`badge ${statusClass}`} style={{ textTransform: 'capitalize' }}>
-                            {record.status.replace('_', ' ')}
-                          </span>
-                        </td>
-                        <td style={{ padding: '12px 16px', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                          {record.latitude && record.longitude ? (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--emerald-800)' }}>
-                              <CheckCircle2 size={14} /> Radius Valid ({record.latitude.toFixed(4)}, {record.longitude.toFixed(4)})
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--text-muted)' }}>Presensi Manual Web</span>
-                          )}
-                        </td>
-                        <td style={{ padding: '12px 16px', fontSize: '0.85rem', color: 'var(--text-main)' }}>
-                          {record.catatan || '-'}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          )}
+                      );
+                    })}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
