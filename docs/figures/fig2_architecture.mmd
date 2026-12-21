@@ -1,0 +1,23 @@
+flowchart LR
+    subgraph Edge["Layanan CV Lab Terisolasi (127.0.0.1:8765)"]
+        CAM["Kamera Depan Kelas<br/>(RTSP / Webcam)"] --> T1["Daemon Thread 1:<br/>CameraFrameGrabber"]
+        T1 -->|"Overwrite Old Frame"| Q1[("LifoQueue(maxsize=1)")]
+        Q1 -->|"Skip-Frame 1:4"| T2["Daemon Thread 2:<br/>_ai_inference_worker<br/>(YOLOv8n + Deep SORT + ArcFace)"]
+        T2 -->|"EMA Smoothing + Cooldown"| BR["MainAppAttendanceBridge<br/>(X-Lab-Token)"]
+    end
+
+    subgraph Core["Backend Core (0.0.0.0:8000)"]
+        API["FastAPI REST API<br/>(RBAC 4 Peran + Multi-Login JWT)"]
+        DB[("PostgreSQL 18<br/>19 Tabel Relasional")]
+        API <--> DB
+    end
+
+    subgraph Clients["Aplikasi Klien"]
+        WEB["Web Dashboard<br/>React 19 + TypeScript (:5173)<br/>Face Enrollment Browser"]
+        MOB["Mobile App<br/>Flutter 3.44 + Dart<br/>GPS Geofencing 250m + Selfie"]
+    end
+
+    BR -->|"POST /api/v1/presensi-santri/"| API
+    API -->|"GET /face-enrollment/gallery-sync"| BR
+    WEB <-->|"REST API + MJPEG"| API
+    MOB <-->|"REST API / ADB Reverse"| API

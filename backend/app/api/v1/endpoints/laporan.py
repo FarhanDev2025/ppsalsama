@@ -27,7 +27,7 @@ from app.api.v1.endpoints.dashboard import (
     resolve_semester,
 )
 from app.core.database import get_db
-from app.core.security import allow_admin_guru
+from app.core.security import allow_admin_guru, allow_all
 from app.models.models import (
     AbsensiGuru,
     AbsensiSantri,
@@ -36,6 +36,7 @@ from app.models.models import (
     Kelas,
     Santri,
     StatusKehadiran,
+    Wali,
 )
 from app.schemas.schemas import LaporanRequest, LaporanResponse
 from app.services.report_pdf import build_attendance_report_pdf
@@ -391,8 +392,22 @@ async def _build_report_payload(
     role: str,
     kelas_id: Optional[int] = None,
     search: Optional[str] = None,
+    payload: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """Query records and produce aligned summary stats, columns, rows, and metadata."""
+    caller_role = (payload.get("role") or "").lower() if payload else ""
+    child_ids: List[int] = []
+    if caller_role in ("wali", "wali_santri"):
+        # Privasi Ketat Wali: Kunci role selalu santri, abaikan filter kelas umum
+        role = "santri"
+        kelas_id = None
+        user_id = int(payload["sub"]) if payload and payload.get("sub") else None
+        if user_id:
+            wali_records = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalars().all()
+            child_ids = [w.santri_id for w in wali_records if w.santri_id]
+        if not child_ids:
+            resolved["filter_empty"] = True
+
     p_key: str = resolved["period"]
     p_start: date = resolved["period_start"]
     p_end: date = resolved["period_end"]
@@ -405,6 +420,8 @@ async def _build_report_payload(
         kelas_lookup[k.id] = k.nama_kelas
         if kelas_id and k.id == kelas_id:
             nama_kelas = k.nama_kelas
+    if caller_role in ("wali", "wali_santri"):
+        nama_kelas = "Santri Binaan / Anak Asuh"
 
     guru_by_kelas_day, guru_by_kelas, kelas_by_guru = await _load_jadwal_maps(db)
     kw = (_clean_optional_str(search) or "").lower()
@@ -436,7 +453,9 @@ async def _build_report_payload(
                 )
                 .order_by(AbsensiSantri.tanggal.asc(), AbsensiSantri.waktu_masuk.asc().nullslast(), AbsensiSantri.id.asc())
             )
-            if kelas_id:
+            if caller_role in ("wali", "wali_santri"):
+                q = q.where(AbsensiSantri.santri_id.in_(child_ids))
+            elif kelas_id:
                 q = q.where(AbsensiSantri.kelas_id == kelas_id)
             records = list((await db.execute(q)).scalars().unique().all())
 
@@ -956,10 +975,16 @@ async def get_laporan_summary(
     role: Optional[str] = Query("santri", description="santri atau guru"),
     tipe: Optional[str] = Query(None, description="Alias role"),
     search: Optional[str] = Query(None),
-    payload: dict = Depends(allow_admin_guru),
+    payload: dict = Depends(allow_all),
     db: AsyncSession = Depends(get_db),
 ):
     """Get structured report preview summary and period-specific table rows."""
+    caller_role = (payload.get("role") or "").lower()
+    if caller_role in ("wali", "wali_santri"):
+        role = "santri"
+        tipe = "santri"
+        kelas_id = None
+
     resolved = _resolve_report_period(
         period=period,
         filter_tipe=filter_tipe,
@@ -978,6 +1003,7 @@ async def get_laporan_summary(
         role=entity_role,
         kelas_id=kelas_id,
         search=search,
+        payload=payload,
     )
     return {
         "success": True,
@@ -988,12 +1014,23 @@ async def get_laporan_summary(
 @router.post("/generate", response_model=LaporanResponse)
 async def generate_laporan(
     req: LaporanRequest,
-    payload: dict = Depends(allow_admin_guru),
+    payload: dict = Depends(allow_all),
     db: AsyncSession = Depends(get_db),
 ):
     """Generate attendance report (POST) with synchronized period & filter support."""
     if req.tanggal_mulai and req.tanggal_selesai and req.tanggal_mulai > req.tanggal_selesai:
         raise HTTPException(400, "Tanggal mulai harus sebelum tanggal selesai")
+
+    caller_role = (payload.get("role") or "").lower()
+    child_ids: List[int] = []
+    if caller_role in ("wali", "wali_santri"):
+        req.role = "santri"
+        req.tipe = "santri"
+        req.kelas_id = None
+        user_id = int(payload["sub"]) if payload.get("sub") else None
+        if user_id:
+            wali_records = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalars().all()
+            child_ids = [w.santri_id for w in wali_records if w.santri_id]
 
     resolved = _resolve_report_period(
         period=req.period,
@@ -1011,6 +1048,7 @@ async def generate_laporan(
         resolved=resolved,
         role=entity_role,
         kelas_id=req.kelas_id,
+        payload=payload,
     )
     s = report_payload["summary"]
     m = report_payload["metadata"]
@@ -1025,31 +1063,62 @@ async def generate_laporan(
     }
 
     if req.tipe == "rekap_harian":
-        total_santri = (await db.execute(select(func.count()).where(Santri.is_active == True))).scalar() or 0
-        p_start = resolved["period_start"]
-        p_end = resolved["period_end"]
-        daily = []
-        current = p_start
-        while current <= p_end and len(daily) < 90:
-            hadir_day = (
-                await db.execute(
-                    select(func.count()).where(
-                        AbsensiSantri.tanggal == current,
-                        AbsensiSantri.status.in_([StatusKehadiran.HADIR, StatusKehadiran.TERLAMBAT]),
+        if caller_role in ("wali", "wali_santri"):
+            total_santri = len(child_ids)
+            p_start = resolved["period_start"]
+            p_end = resolved["period_end"]
+            daily = []
+            current = p_start
+            while current <= p_end and len(daily) < 90:
+                hadir_day = 0
+                if child_ids:
+                    hadir_day = (
+                        await db.execute(
+                            select(func.count()).where(
+                                AbsensiSantri.tanggal == current,
+                                AbsensiSantri.santri_id.in_(child_ids),
+                                AbsensiSantri.status.in_([StatusKehadiran.HADIR, StatusKehadiran.TERLAMBAT]),
+                            )
+                        )
+                    ).scalar() or 0
+                daily.append({
+                    "tanggal": str(current),
+                    "hadir": hadir_day,
+                    "tidak_hadir": max(0, total_santri - hadir_day),
+                    "persentase": round(hadir_day / total_santri * 100, 1) if total_santri > 0 else 0,
+                })
+                current = date.fromordinal(current.toordinal() + 1)
+            data["total_santri"] = total_santri
+            data["daily"] = daily
+        else:
+            total_santri = (await db.execute(select(func.count()).where(Santri.is_active == True))).scalar() or 0
+            p_start = resolved["period_start"]
+            p_end = resolved["period_end"]
+            daily = []
+            current = p_start
+            while current <= p_end and len(daily) < 90:
+                hadir_day = (
+                    await db.execute(
+                        select(func.count()).where(
+                            AbsensiSantri.tanggal == current,
+                            AbsensiSantri.status.in_([StatusKehadiran.HADIR, StatusKehadiran.TERLAMBAT]),
+                        )
                     )
-                )
-            ).scalar() or 0
-            daily.append({
-                "tanggal": str(current),
-                "hadir": hadir_day,
-                "tidak_hadir": max(0, total_santri - hadir_day),
-                "persentase": round(hadir_day / total_santri * 100, 1) if total_santri > 0 else 0,
-            })
-            current = date.fromordinal(current.toordinal() + 1)
-        data["total_santri"] = total_santri
-        data["daily"] = daily
+                ).scalar() or 0
+                daily.append({
+                    "tanggal": str(current),
+                    "hadir": hadir_day,
+                    "tidak_hadir": max(0, total_santri - hadir_day),
+                    "persentase": round(hadir_day / total_santri * 100, 1) if total_santri > 0 else 0,
+                })
+                current = date.fromordinal(current.toordinal() + 1)
+            data["total_santri"] = total_santri
+            data["daily"] = daily
     elif req.tipe == "rekap_bulanan":
-        total_santri = (await db.execute(select(func.count()).where(Santri.is_active == True))).scalar() or 0
+        if caller_role in ("wali", "wali_santri"):
+            total_santri = len(child_ids)
+        else:
+            total_santri = (await db.execute(select(func.count()).where(Santri.is_active == True))).scalar() or 0
         data["total_santri"] = total_santri
 
     return LaporanResponse(
@@ -1079,7 +1148,7 @@ async def export_laporan_presensi(
     tipe: Optional[str] = Query(None, description="Alias role"),
     search: Optional[str] = Query(None),
     format: Optional[str] = Query("csv", description="csv atau pdf"),
-    payload: dict = Depends(allow_admin_guru),
+    payload: dict = Depends(allow_all),
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -1087,6 +1156,12 @@ async def export_laporan_presensi(
     Mendukung filter period (harian, mingguan, bulanan, semester, tahunan),
     date, month, year, semester_type (ganjil/genap), kelas_id, role (santri/guru), & format (csv/pdf).
     """
+    caller_role = (payload.get("role") or "").lower()
+    if caller_role in ("wali", "wali_santri"):
+        role = "santri"
+        tipe = "santri"
+        kelas_id = None
+
     export_fmt = _resolve_export_format(format)
     entity_role = _resolve_entity_role(role, tipe)
     resolved = _resolve_report_period(
@@ -1107,6 +1182,7 @@ async def export_laporan_presensi(
         role=entity_role,
         kelas_id=kelas_id,
         search=search,
+        payload=payload,
     )
 
     meta = report["metadata"]

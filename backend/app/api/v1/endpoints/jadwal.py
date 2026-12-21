@@ -121,10 +121,12 @@ async def list_jadwal(
         query = query.where(Jadwal.is_active == is_active)
 
     # Filter role-based
-    if role == "guru" and guru_id is None:
+    if role in ("guru", "dewan_guru"):
         guru = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
-        if guru:
-            query = query.where(Jadwal.guru_id == guru.id)
+        if not guru:
+            return {"success": True, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
+        # Guru hanya boleh melihat jadwal miliknya sendiri
+        query = query.where(Jadwal.guru_id == guru.id)
     elif role in ("wali", "wali_santri"):
         wali_records = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalars().all()
         santri_ids = [w.santri_id for w in wali_records]

@@ -62,6 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           items: [
             { id: 'guru_dashboard', label: 'Dashboard Guru', icon: GraduationCap },
             { id: 'jadwal', label: 'Jadwal Mengajar', icon: Calendar },
+            { id: 'cctv_live', label: 'CCTV Live (AI Kamera)', icon: Camera },
             { id: 'presensi_santri', label: 'Presensi Kelas yang Diampu', icon: Clock },
             { id: 'prestasi', label: 'Nilai Akademik & Ujian', icon: Award },
             { id: 'santri', label: 'Data Santri Binaan', icon: Users },

@@ -330,11 +330,13 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
   String _buildStreamUrl() {
     final base = _dio.currentBaseUrl.isNotEmpty ? _dio.currentBaseUrl : AppConstants.apiBaseUrl;
     final camId = _selectedKamera?['id'];
+    final token = _dio.currentToken ?? '';
+    final tokenParam = token.isNotEmpty ? '&token=${Uri.encodeComponent(token)}' : '';
 
     if (camId != null) {
-      return '$base/kamera/$camId/live-feed?skip_frames=$_skipFrames&conf=$_confThreshold&t=$_streamKey';
+      return '$base/kamera/$camId/live-feed?skip_frames=$_skipFrames&conf=$_confThreshold$tokenParam&t=$_streamKey';
     }
-    return '$base/video_feed?skip_frames=$_skipFrames&conf=$_confThreshold&t=$_streamKey';
+    return '$base/kamera/live-feed?skip_frames=$_skipFrames&conf=$_confThreshold$tokenParam&t=$_streamKey';
   }
 
   void _togglePlayPause() {
@@ -508,12 +510,10 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
                     if (isAdmin) ...[
                       const SizedBox(height: 14),
                       _buildAdminCvLabControlPanel(),
+                      const SizedBox(height: 14),
+                      // ── 3. Panel Kontrol Streaming (Skip Frame & Confidence) ──
+                      _buildStreamControls(),
                     ],
-
-                    const SizedBox(height: 14),
-
-                    // ── 3. Panel Kontrol Streaming (Skip Frame & Confidence) ──
-                    _buildStreamControls(),
 
                     const SizedBox(height: 18),
 
@@ -528,7 +528,32 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
 
   // ── 1. Widget Pemilih Kamera ──
   Widget _buildCameraSelector() {
-    if (_kameras.isEmpty) return const SizedBox.shrink();
+    final activeRole = context.read<AuthProvider>().currentUser?.role ?? '';
+    final isAdmin = activeRole == AppConstants.roleAdmin;
+    if (_kameras.isEmpty) {
+      if (isAdmin) return const SizedBox.shrink();
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.border),
+        ),
+        child: Row(
+          children: const [
+            Icon(Icons.videocam_off_outlined, color: AppColors.textMuted, size: 22),
+            SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Saat ini tidak ada jadwal mengajar aktif atau kelas binaan dengan kamera yang tersedia.',
+                style: TextStyle(fontSize: 12.5, color: AppColors.textSec, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -583,7 +608,9 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
                   color: isSelected ? Colors.white : (isOnline ? AppColors.emerald700 : AppColors.error),
                 ),
                 label: Text(
-                  cam['nama'] ?? 'Kamera ${cam['id']}',
+                  !isAdmin && (cam['access_reason'] ?? '').toString().isNotEmpty
+                      ? '${cam['nama'] ?? 'Kamera ${cam['id']}'} (${cam['access_reason']})'
+                      : (cam['nama'] ?? 'Kamera ${cam['id']}'),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
@@ -677,24 +704,31 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withOpacity(0.65),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.speed, size: 12, color: Color(0xFFFBBF24)),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Skip: $_skipFrames | Conf: ${(_confThreshold * 100).toInt()}%',
-                              style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w600),
-                            ),
-                          ],
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withOpacity(0.65),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.speed, size: 12, color: Color(0xFFFBBF24)),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  'Skip: $_skipFrames | Conf: ${(_confThreshold * 100).toInt()}%',
+                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: 1,
+                                  style: const TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                         decoration: BoxDecoration(
@@ -715,36 +749,66 @@ class _CctvMonitoringPageState extends State<CctvMonitoringPage> with WidgetsBin
 
           // Tombol Aksi Player di Bawah Video
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             color: const Color(0xFF1E293B),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                TextButton.icon(
-                  onPressed: _togglePlayPause,
-                  icon: Icon(
-                    _isPlaying ? Icons.pause : Icons.play_arrow,
-                    color: _isPlaying ? const Color(0xFFFBBF24) : const Color(0xFF34D399),
-                    size: 18,
-                  ),
-                  label: Text(
-                    _isPlaying ? 'Jeda' : 'Mulai',
-                    style: TextStyle(
+                Flexible(
+                  child: TextButton.icon(
+                    onPressed: _togglePlayPause,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: Icon(
+                      _isPlaying ? Icons.pause : Icons.play_arrow,
                       color: _isPlaying ? const Color(0xFFFBBF24) : const Color(0xFF34D399),
-                      fontWeight: FontWeight.bold,
-                      fontSize: 12,
+                      size: 17,
+                    ),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        _isPlaying ? 'Jeda' : 'Mulai',
+                        style: TextStyle(
+                          color: _isPlaying ? const Color(0xFFFBBF24) : const Color(0xFF34D399),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 11.5,
+                        ),
+                      ),
                     ),
                   ),
                 ),
-                TextButton.icon(
-                  onPressed: _reloadStream,
-                  icon: const Icon(Icons.sync, color: Colors.white70, size: 16),
-                  label: const Text('Refresh Feed', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                Flexible(
+                  child: TextButton.icon(
+                    onPressed: _reloadStream,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.sync, color: Colors.white70, size: 15),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Refresh Feed', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
+                    ),
+                  ),
                 ),
-                TextButton.icon(
-                  onPressed: _toggleFullscreen,
-                  icon: const Icon(Icons.fullscreen, color: Colors.white70, size: 18),
-                  label: const Text('Layar Penuh', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                Flexible(
+                  child: TextButton.icon(
+                    onPressed: _toggleFullscreen,
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.fullscreen, color: Colors.white70, size: 17),
+                    label: const FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text('Layar Penuh', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
+                    ),
+                  ),
                 ),
               ],
             ),

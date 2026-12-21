@@ -137,6 +137,7 @@ export const PrestasiPoinPage: React.FC = () => {
   const [filterSemester, setFilterSemester] = useState<string>('all');
   const [filterTahunAjaran, setFilterTahunAjaran] = useState<string>('all');
   const [filterMapel, setFilterMapel] = useState<string>('all');
+  const [filterGuru, setFilterGuru] = useState<string>('all');
 
   // Table Sorting
   const [sortKey, setSortKey] = useState<SortKey>('tanggal');
@@ -193,13 +194,14 @@ export const PrestasiPoinPage: React.FC = () => {
       if (filterSemester !== 'all') params.set('semester', filterSemester);
       if (filterTahunAjaran !== 'all') params.set('tahun_ajaran', filterTahunAjaran);
       if (filterMapel !== 'all') params.set('mata_pelajaran', filterMapel);
+      if (filterGuru !== 'all') params.set('guru_id', filterGuru);
       if (filterKategori !== 'all') params.set('kategori_nilai', filterKategori);
       if (extra) {
         Object.entries(extra).forEach(([k, v]) => params.set(k, v));
       }
       return params.toString();
     },
-    [filterKelas, filterSemester, filterTahunAjaran, filterMapel, filterKategori]
+    [filterKelas, filterSemester, filterTahunAjaran, filterMapel, filterGuru, filterKategori]
   );
 
   const fetchNilai = useCallback(async () => {
@@ -238,15 +240,13 @@ export const PrestasiPoinPage: React.FC = () => {
         canInputNilai
           ? api.get<ApiResponse<any[]>>('/santri/?per_page=200').catch(() => ({ data: [] }))
           : Promise.resolve({ data: [] }),
-        canInputNilai
-          ? api.get<ApiResponse<any[]>>('/guru/?per_page=100').catch(() => ({ data: [] }))
-          : Promise.resolve({ data: [] }),
+        api.get<ApiResponse<any[]>>('/guru/?per_page=100').catch(() => ({ data: [] })),
       ]);
       if (resKelas?.data?.length) setKelasList(resKelas.data);
       if (resMapel?.data?.length) setMapelList(resMapel.data);
+      if (resGuru?.data?.length) setGuruList(resGuru.data);
       if (canInputNilai) {
         setSantriList(resSantri?.data || []);
-        setGuruList(resGuru?.data || []);
       }
     } catch {
       // Abaikan error minor; dropdown juga terisi dari /academic/grades
@@ -262,12 +262,13 @@ export const PrestasiPoinPage: React.FC = () => {
   }, [fetchDropdowns]);
 
   const handleResetFilters = () => {
-    if (!isSantri) {
+    if (!isSantri && !isWali) {
       setFilterKelas('all');
     }
     setFilterSemester('all');
     setFilterTahunAjaran('all');
     setFilterMapel('all');
+    setFilterGuru('all');
     setFilterKategori('all');
     setSearch('');
   };
@@ -292,6 +293,14 @@ export const PrestasiPoinPage: React.FC = () => {
       const kelasName = (item.kelas_nama || '').toLowerCase();
       const sem = (item.semester || '').toLowerCase();
       const ay = (item.tahun_ajaran || '').toLowerCase();
+      if (isWali) {
+        return (
+          mapelName.includes(q) ||
+          guruName.includes(q) ||
+          sem.includes(q) ||
+          ay.includes(q)
+        );
+      }
       return (
         santriName.includes(q) ||
         nis.includes(q) ||
@@ -402,8 +411,8 @@ export const PrestasiPoinPage: React.FC = () => {
       kelas_id: defaultSantri?.kelas_id
         ? String(defaultSantri.kelas_id)
         : kelasList.length > 0
-        ? String(kelasList[0].id)
-        : '',
+          ? String(kelasList[0].id)
+          : '',
       mapel_id: mapelList.length > 0 ? String(mapelList[0].id) : '',
       guru_id: guruList.length > 0 ? String(guruList[0].id) : '',
       kategori_nilai: filterKategori !== 'all' ? filterKategori : 'Nilai Mingguan',
@@ -495,6 +504,7 @@ export const PrestasiPoinPage: React.FC = () => {
     filterSemester !== 'all' ||
     filterTahunAjaran !== 'all' ||
     filterMapel !== 'all' ||
+    filterGuru !== 'all' ||
     filterKategori !== 'all' ||
     search.trim() !== '';
 
@@ -560,15 +570,15 @@ export const PrestasiPoinPage: React.FC = () => {
               {isSantri
                 ? 'Rekap & Laporan Nilai Santri'
                 : isWali
-                ? 'Rekap & Laporan Nilai Ananda'
-                : 'Nilai Akademik & Rekapan Ujian'}
+                  ? 'Rekap & Laporan Nilai Ananda'
+                  : 'Nilai Akademik & Rekapan Ujian'}
             </h1>
             <p style={{ color: 'var(--emerald-300)', fontSize: '0.88rem', margin: 0 }}>
               {isSantri
                 ? 'Pantau dan ekspor laporan nilai Mingguan, Bulanan, Tahunan, serta Ujian Semester Anda'
                 : isWali
-                ? 'Pantau perkembangan hasil belajar dan cetak laporan ujian putra/putri Anda'
-                : 'Pencatatan nilai terpadu dengan Parameter Laporan & ekspor PDF/CSV'}
+                  ? 'Pantau perkembangan hasil belajar dan cetak laporan ujian putra/putri Anda'
+                  : 'Pencatatan nilai terpadu dengan Parameter Laporan & ekspor PDF/CSV'}
             </p>
           </div>
         </div>
@@ -780,11 +790,11 @@ export const PrestasiPoinPage: React.FC = () => {
             gap: '12px',
           }}
         >
-          <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
-              Kelas / Rombel {isSantri && <span style={{ color: 'var(--emerald-600)', fontSize: '0.72rem' }}>(Terkunci)</span>}
-            </label>
-            {isSantri ? (
+          {isWali ? (
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                Kelas Ananda
+              </label>
               <div
                 style={{
                   display: 'flex',
@@ -812,59 +822,80 @@ export const PrestasiPoinPage: React.FC = () => {
                 <span>
                   {reportMeta?.kelas_nama && reportMeta.kelas_nama !== 'Semua Kelas'
                     ? reportMeta.kelas_nama
-                    : items[0]?.kelas_nama || (kelasList.length === 1 ? kelasList[0].nama_kelas : 'Kelas Anda (Terkunci)')}
+                    : items[0]?.kelas_nama || (kelasList.length === 1 ? kelasList[0].nama_kelas : 'Kelas Ananda')}
                 </span>
               </div>
-            ) : (
-              <select
-                data-testid="grades-filter-kelas"
-                className="form-select"
-                value={filterKelas}
-                onChange={(e) => setFilterKelas(e.target.value)}
-                style={{ width: '100%', fontSize: '0.86rem' }}
-              >
-                <option value="all">Semua Kelas</option>
-                {kelasList.map((k) => (
-                  <option key={k.id} value={String(k.id)}>
-                    {k.nama_kelas}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                Kelas / Rombel {isSantri && <span style={{ color: 'var(--emerald-600)', fontSize: '0.72rem' }}>(Terkunci)</span>}
+              </label>
+              {isSantri ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '8px 12px',
+                    backgroundColor: 'var(--bg-secondary, #f8fafc)',
+                    borderRadius: 'var(--radius-md, 8px)',
+                    border: '1px solid var(--border-subtle, #e2e8f0)',
+                    fontSize: '0.86rem',
+                    fontWeight: 600,
+                    color: 'var(--text-primary, #0f172a)',
+                    minHeight: '38px',
+                  }}
+                >
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      width: '8px',
+                      height: '8px',
+                      borderRadius: '50%',
+                      backgroundColor: 'var(--emerald-600, #059669)',
+                    }}
+                  />
+                  <span>
+                    {reportMeta?.kelas_nama && reportMeta.kelas_nama !== 'Semua Kelas'
+                      ? reportMeta.kelas_nama
+                      : items[0]?.kelas_nama || (kelasList.length === 1 ? kelasList[0].nama_kelas : 'Kelas Anda (Terkunci)')}
+                  </span>
+                </div>
+              ) : (
+                <select
+                  data-testid="grades-filter-kelas"
+                  className="form-select"
+                  value={filterKelas}
+                  onChange={(e) => setFilterKelas(e.target.value)}
+                  style={{ width: '100%', fontSize: '0.86rem' }}
+                >
+                  <option value="all">Semua Kelas</option>
+                  {kelasList.map((k) => (
+                    <option key={k.id} value={String(k.id)}>
+                      {k.nama_kelas}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
 
           <div>
             <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
-              Semester
+              Nama Guru
             </label>
             <select
-              data-testid="grades-filter-semester"
+              data-testid="grades-filter-guru"
               className="form-select"
-              value={filterSemester}
-              onChange={(e) => setFilterSemester(e.target.value)}
+              value={filterGuru}
+              onChange={(e) => setFilterGuru(e.target.value)}
               style={{ width: '100%', fontSize: '0.86rem' }}
             >
-              <option value="all">Semua Semester</option>
-              <option value="ganjil">Semester Ganjil</option>
-              <option value="genap">Semester Genap</option>
-            </select>
-          </div>
-
-          <div>
-            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
-              Tahun Ajaran
-            </label>
-            <select
-              data-testid="grades-filter-tahun-ajaran"
-              className="form-select"
-              value={filterTahunAjaran}
-              onChange={(e) => setFilterTahunAjaran(e.target.value)}
-              style={{ width: '100%', fontSize: '0.86rem' }}
-            >
-              <option value="all">Semua Tahun Ajaran</option>
-              {tahunAjaranOptions.map((ay) => (
-                <option key={ay} value={ay}>
-                  {ay}
+              <option value="all">Semua Guru</option>
+              {guruList.map((g) => (
+                <option key={g.id} value={String(g.id)}>
+                  {g.nama_lengkap || g.nama || `Guru #${g.id}`}
                 </option>
               ))}
             </select>
@@ -889,6 +920,28 @@ export const PrestasiPoinPage: React.FC = () => {
               ))}
             </select>
           </div>
+
+          {isWali && (
+            <div>
+              <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+                Jenis Ujian
+              </label>
+              <select
+                data-testid="grades-filter-jenis-ujian"
+                className="form-select"
+                value={filterKategori}
+                onChange={(e) => setFilterKategori(e.target.value)}
+                style={{ width: '100%', fontSize: '0.86rem' }}
+              >
+                <option value="all">Semua Jenis Ujian</option>
+                {KATEGORI_OPTIONS.map((kat) => (
+                  <option key={kat} value={kat}>
+                    {kat}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Active Scope Info Pill */}
@@ -907,10 +960,23 @@ export const PrestasiPoinPage: React.FC = () => {
               padding: '9px 14px',
             }}
           >
-            <span>
-              <strong>Kelas:</strong> {reportMeta.kelas_nama}
-            </span>
-            <span>•</span>
+            {!isWali ? (
+              <>
+                <span>
+                  <strong>Kelas:</strong> {reportMeta.kelas_nama}
+                </span>
+                <span>•</span>
+              </>
+            ) : (
+              reportMeta.kelas_nama && reportMeta.kelas_nama !== 'Semua Kelas' ? (
+                <>
+                  <span>
+                    <strong>Kelas:</strong> {reportMeta.kelas_nama}
+                  </span>
+                  <span>•</span>
+                </>
+              ) : null
+            )}
             <span>
               <strong>Semester:</strong> {reportMeta.semester_label}
             </span>
@@ -1019,7 +1085,7 @@ export const PrestasiPoinPage: React.FC = () => {
             <input
               type="text"
               className="form-control"
-              placeholder="Cari nama siswa (santri), NIS, nama guru, atau mata pelajaran..."
+              placeholder={isWali ? "Cari mapel atau guru..." : "Cari nama siswa (santri), NIS, nama guru, atau mata pelajaran..."}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{ paddingLeft: '36px', fontSize: '0.85rem' }}

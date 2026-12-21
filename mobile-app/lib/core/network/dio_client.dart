@@ -19,6 +19,7 @@ class DioClient {
   );
 
   static String? _inMemoryToken;
+  String? get currentToken => _inMemoryToken;
   VoidCallback? _onUnauthorized;
   Completer<bool>? _refreshCompleter;
   bool _isHandlingUnauthorized = false;
@@ -543,21 +544,21 @@ class _NetworkFallbackInterceptor extends Interceptor {
           currentBaseUrl.contains('127.0.0.1') ||
           currentBaseUrl.contains('10.0.2.2');
 
-      if (!isLocalhost || AppConstants.lanHost == AppConstants.defaultHost) {
+      final fallbackHost = isLocalhost ? AppConstants.lanHost : AppConstants.defaultHost;
+      if (fallbackHost == AppConstants.defaultHost && isLocalhost) {
         return handler.next(err);
       }
 
-      const newHost = AppConstants.lanHost;
       final curUri = Uri.tryParse(currentBaseUrl);
       final port = (curUri != null && curUri.hasPort && curUri.port > 0) ? curUri.port : 8000;
-      final newBaseUrl = DioClient.buildApiBaseUrl(newHost, port: port);
+      final newBaseUrl = DioClient.buildApiBaseUrl(fallbackHost, port: port);
 
       final reqOptions = err.requestOptions;
       reqOptions.extra['retried_fallback'] = true;
 
       final newUriStr = reqOptions.uri.toString().replaceAll(
             RegExp(r'http://[^/]+:\d+'),
-            'http://$newHost:$port',
+            'http://$fallbackHost:$port',
           );
 
       try {
@@ -575,11 +576,11 @@ class _NetworkFallbackInterceptor extends Interceptor {
           queryParameters: reqOptions.queryParameters,
           options: newOptions,
         );
-        debugPrint('[DIO Fallback] 127.0.0.1 gagal, beralih ke Wi-Fi LAN $newBaseUrl');
+        debugPrint('[DIO Fallback] Koneksi gagal, beralih ke $newBaseUrl');
         _dio.options.baseUrl = newBaseUrl;
         return handler.resolve(retryResponse);
       } catch (_) {
-        // Tetap pertahankan baseUrl 127.0.0.1 jika Wi-Fi fallback juga gagal
+        // Tetap pertahankan baseUrl semula jika fallback juga gagal
       }
     }
 

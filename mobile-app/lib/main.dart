@@ -35,6 +35,7 @@ class PesantrenAiApp extends StatelessWidget {
           create: (_) {
             final authProvider = AuthProvider();
             DioClient().setUnauthorizedHandler(() {
+              PresensiProvider.stopGlobalNotificationPolling();
               authProvider.handleSessionExpired();
               Future.microtask(() {
                 final navState = AppRouter.navigatorKey.currentState;

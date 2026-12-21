@@ -24,7 +24,8 @@ import type { Jadwal, Guru, Kelas, MataPelajaran, ApiResponse } from '../types';
 
 export const JadwalPage: React.FC = () => {
   const { user } = useAuth();
-  const isSantri = user?.role === 'santri' || user?.role === 'santri_putra' || user?.role === 'santri_putri';
+  const isSantri = user?.role === 'santri' || (user?.role as string) === 'santri_putra' || (user?.role as string) === 'santri_putri';
+  const isGuru = user?.role === 'guru' || (user?.role as string) === 'dewan_guru';
   const isAdmin = user?.role === 'admin';
 
   const [jadwalList, setJadwalList] = useState<Jadwal[]>([]);
@@ -74,7 +75,7 @@ export const JadwalPage: React.FC = () => {
       let url = `/jadwal/?per_page=100`;
       if (filterHari !== 'all') url += `&hari=${filterHari}`;
       if (!isSantri && filterKelas !== 'all') url += `&kelas_id=${filterKelas}`;
-      if (filterGuru !== 'all') url += `&guru_id=${filterGuru}`;
+      if (isAdmin && filterGuru !== 'all') url += `&guru_id=${filterGuru}`;
 
       const res = await api.get<ApiResponse<Jadwal[]>>(url);
       if (res && res.data) {
@@ -532,7 +533,7 @@ export const JadwalPage: React.FC = () => {
                   }}
                 />
                 {kelasList.find((k) => String(k.id) === String(filterKelas))?.nama_kelas ||
-                  jadwalList[0]?.kelas?.nama_kelas ||
+                  (jadwalList[0] as any)?.kelas?.nama_kelas ||
                   'Kelas Anda (Terkunci)'}
               </span>
             ) : (
@@ -555,19 +556,35 @@ export const JadwalPage: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <GraduationCap size={15} color="var(--text-muted)" />
             <span style={{ fontSize: '0.80rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Guru:</span>
-            <select
-              value={filterGuru}
-              onChange={(e) => setFilterGuru(e.target.value)}
-              className="form-select"
-              style={{ padding: '6px 10px', fontSize: '0.82rem', width: 'auto' }}
-            >
-              <option value="all">Semua Pengajar</option>
-              {guruList.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.nama_lengkap}
-                </option>
-              ))}
-            </select>
+            {isGuru ? (
+              <span
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '8px',
+                  backgroundColor: 'var(--emerald-50)',
+                  border: '1px solid var(--emerald-200)',
+                  color: 'var(--emerald-800)',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                }}
+              >
+                {user?.nama_lengkap || user?.username || 'Jadwal Saya'}
+              </span>
+            ) : (
+              <select
+                value={filterGuru}
+                onChange={(e) => setFilterGuru(e.target.value)}
+                className="form-select"
+                style={{ padding: '6px 10px', fontSize: '0.82rem', width: 'auto' }}
+              >
+                <option value="all">Semua Pengajar</option>
+                {guruList.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.nama_lengkap}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
       </div>
@@ -622,17 +639,11 @@ export const JadwalPage: React.FC = () => {
                       </div>
                     </td>
                     <td>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                          <BookOpen size={14} color="var(--emerald-700)" />
-                          <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.92rem' }}>
-                            {j.mata_pelajaran_nama || `Mapel #${j.mata_pelajaran_id}`}
-                          </span>
-                        </div>
-                        {/* Format Wajib: Hari | Jam Mulai - Jam Selesai | Nama Mata Pelajaran | Ruang Kelas | Pengajar: Nama Guru */}
-                        <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', fontWeight: 500 }}>
-                          {j.hari.charAt(0).toUpperCase() + j.hari.slice(1)} | {j.jam_mulai ? j.jam_mulai.slice(0, 5) : ''} - {j.jam_selesai ? j.jam_selesai.slice(0, 5) : ''} | {j.mata_pelajaran_nama || 'Mapel'} | {j.ruangan || 'Ruangan'} | Pengajar: {j.guru_nama || 'Ustadz'}
-                        </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <BookOpen size={14} color="var(--emerald-700)" />
+                        <span style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.92rem' }}>
+                          {j.mata_pelajaran_nama || `Mapel #${j.mata_pelajaran_id}`}
+                        </span>
                       </div>
                     </td>
                     <td>

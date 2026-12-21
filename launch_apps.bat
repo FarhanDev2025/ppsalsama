@@ -29,8 +29,8 @@ echo.
 
 echo ==============================================================================
 echo   SEMUA 4 TERMINAL TELAH DILUNCURKAN!                                        
-echo   - Terminal 1: Backend aktif di http://192.168.0.114:8000/docs                  
-echo   - Terminal 2: Web aktif di http://192.168.0.114:5173                          
+echo   - Terminal 1: Backend aktif di http://10.10.3.226:8000/docs                  
+echo   - Terminal 2: Web aktif di http://10.10.3.226:5173                          
 echo   - Terminal 3: AI Engine Port 8001 (Face Enrollment ^& Camera Test)          
 echo   - Terminal 4: Flutter Run aktif (tekan 'r' Hot Reload, 'R' Hot Restart)    
 echo ==============================================================================

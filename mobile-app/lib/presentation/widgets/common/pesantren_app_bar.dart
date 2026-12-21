@@ -48,7 +48,7 @@ class PesantrenAppBar extends StatelessWidget implements PreferredSizeWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
               child: Row(
                 children: [
-                  if (showBackButton || Navigator.of(context).canPop())
+                  if (showBackButton || onBack != null || Navigator.of(context).canPop())
                     Container(
                       margin: const EdgeInsets.only(right: 8),
                       decoration: BoxDecoration(

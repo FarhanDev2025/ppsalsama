@@ -177,6 +177,8 @@ class _WaliCrudPageState extends State<WaliCrudPage> {
     final id = item?['id'];
 
     final namaController = TextEditingController(text: item?['nama_lengkap'] ?? '');
+    final usernameController = TextEditingController(text: item?['username'] ?? '');
+    final emailController = TextEditingController(text: item?['email'] ?? '');
     final teleponController = TextEditingController(text: item?['no_telepon'] ?? '');
     final pekerjaanController = TextEditingController(text: item?['pekerjaan'] ?? '');
     final alamatController = TextEditingController(text: item?['alamat'] ?? '');
@@ -259,6 +261,33 @@ class _WaliCrudPageState extends State<WaliCrudPage> {
                     labelText: 'Nama Lengkap Wali *',
                     hintText: 'Contoh: H. Ahmad Fauzi',
                     prefixIcon: const Icon(Icons.person_outline),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // Username Akun Login (Wajib)
+                TextField(
+                  controller: usernameController,
+                  decoration: InputDecoration(
+                    labelText: 'Username Akun Login *',
+                    hintText: 'Contoh: ahmad_fauzi',
+                    helperText: 'Wajib diisi sebagai ID login utama akun Wali Santri',
+                    prefixIcon: const Icon(Icons.alternate_email),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // Email (Opsional)
+                TextField(
+                  controller: emailController,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: InputDecoration(
+                    labelText: 'Email (Gmail) - Opsional',
+                    hintText: 'ahmad@gmail.com',
+                    helperText: 'Bisa dikosongkan jika wali belum memiliki email',
+                    prefixIcon: const Icon(Icons.mail_outline),
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                 ),
@@ -377,7 +406,8 @@ class _WaliCrudPageState extends State<WaliCrudPage> {
                     obscureText: true,
                     decoration: InputDecoration(
                       labelText: 'Password Akun Wali (Opsional)',
-                      hintText: 'Default: PasswordWali123!',
+                      hintText: 'Default: 12345678',
+                      helperText: 'Password default untuk akun baru adalah 12345678',
                       prefixIcon: const Icon(Icons.lock_outline),
                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
                     ),
@@ -403,7 +433,10 @@ class _WaliCrudPageState extends State<WaliCrudPage> {
                       child: ElevatedButton(
                         onPressed: () async {
                           final nama = namaController.text.trim();
+                          final uname = usernameController.text.trim();
+                          final email = emailController.text.trim();
                           final telp = teleponController.text.trim();
+
                           if (nama.isEmpty || selectedSantriId == null) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
@@ -414,9 +447,19 @@ class _WaliCrudPageState extends State<WaliCrudPage> {
                             return;
                           }
 
+                          if (!isEdit && uname.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Username akun wali santri wajib diisi sebagai ID login!'),
+                                backgroundColor: AppColors.error,
+                              ),
+                            );
+                            return;
+                          }
+
                           Navigator.of(ctx).pop();
 
-                          final payload = {
+                          final payload = <String, dynamic>{
                             'nama_lengkap': nama,
                             'santri_id': selectedSantriId,
                             'hubungan': hubungan,
@@ -426,7 +469,19 @@ class _WaliCrudPageState extends State<WaliCrudPage> {
                             'alamat': alamatController.text.trim(),
                           };
 
-                          if (!isEdit && passwordController.text.trim().isNotEmpty) {
+                          if (uname.isNotEmpty) {
+                            payload['username'] = uname;
+                          }
+
+                          if (email.isNotEmpty) {
+                            payload['email'] = email;
+                          }
+
+                          if (!isEdit) {
+                            payload['password'] = passwordController.text.trim().isNotEmpty
+                                ? passwordController.text.trim()
+                                : '12345678';
+                          } else if (passwordController.text.trim().isNotEmpty) {
                             payload['password'] = passwordController.text.trim();
                           }
 
@@ -700,6 +755,17 @@ class _WaliCrudPageState extends State<WaliCrudPage> {
                                                     color: AppColors.textPrimary,
                                                   ),
                                                 ),
+                                                if (item['username'] != null) ...[
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    '@${item['username']}${item['email'] != null && item['email'].toString().isNotEmpty ? ' • ${item['email']}' : ''}',
+                                                    style: const TextStyle(
+                                                      fontSize: 12,
+                                                      fontWeight: FontWeight.w600,
+                                                      color: AppColors.emerald700,
+                                                    ),
+                                                  ),
+                                                ],
                                                 const SizedBox(height: 4),
                                                 Row(
                                                   children: [

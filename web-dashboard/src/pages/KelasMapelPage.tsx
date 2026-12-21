@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BookOpen,
   Layers,
@@ -52,14 +53,14 @@ export const KelasMapelPage: React.FC = () => {
     nama_kelas: string;
     jenjang_id: string | number;
     tingkat: string;
-    kapasitas: number;
+    kapasitas: string | number;
     ruangan: string;
   }>({
     nama_kelas: '',
     jenjang_id: '',
-    tingkat: 'VII',
-    kapasitas: 30,
-    ruangan: 'Gedung A Ruang 101',
+    tingkat: '',
+    kapasitas: '',
+    ruangan: '',
   });
 
   // Modals for Mapel
@@ -200,10 +201,10 @@ export const KelasMapelPage: React.FC = () => {
     setEditingKelasId(null);
     setKelasFormData({
       nama_kelas: '',
-      jenjang_id: jenjangList.length > 0 ? jenjangList[0].id : '',
-      tingkat: 'VII',
-      kapasitas: 32,
-      ruangan: 'Gedung Umar Lantai 1',
+      jenjang_id: '',
+      tingkat: '',
+      kapasitas: '',
+      ruangan: '',
     });
     setShowKelasModal(true);
   };
@@ -213,9 +214,9 @@ export const KelasMapelPage: React.FC = () => {
     setEditingKelasId(k.id);
     setKelasFormData({
       nama_kelas: k.nama_kelas,
-      jenjang_id: k.jenjang_id || (jenjangList.length > 0 ? jenjangList[0].id : ''),
-      tingkat: k.tingkat || 'VII',
-      kapasitas: k.kapasitas || 30,
+      jenjang_id: k.jenjang_id || '',
+      tingkat: k.tingkat || '',
+      kapasitas: k.kapasitas ?? '',
       ruangan: k.ruangan || '',
     });
     setShowKelasModal(true);
@@ -231,8 +232,8 @@ export const KelasMapelPage: React.FC = () => {
     try {
       const payload: any = {
         nama_kelas: kelasFormData.nama_kelas,
-        tingkat: kelasFormData.tingkat,
-        kapasitas: kelasFormData.kapasitas,
+        tingkat: kelasFormData.tingkat || undefined,
+        kapasitas: kelasFormData.kapasitas ? Number(kelasFormData.kapasitas) : 30,
         ruangan: kelasFormData.ruangan || undefined,
       };
       if (kelasFormData.jenjang_id) {
@@ -258,9 +259,9 @@ export const KelasMapelPage: React.FC = () => {
     setIsEditingMapel(false);
     setEditingMapelId(null);
     setMapelFormData({
-      kode: `MP-${String(mapelList.length + 101).slice(1)}`,
+      kode: '',
       nama: '',
-      deskripsi: 'Kurikulum Diniyah Pesantren',
+      deskripsi: '',
     });
     setShowMapelModal(true);
   };
@@ -897,9 +898,9 @@ export const KelasMapelPage: React.FC = () => {
       )}
 
       {/* Modal Form: Kelas */}
-      {showKelasModal && (
-        <div className="modal-overlay">
-          <div className="modal-container">
+      {showKelasModal && createPortal(
+        <div className="modal-overlay" style={{ zIndex: 9999, padding: '16px' }}>
+          <div className="modal-container" style={{ maxHeight: '90vh', overflowY: 'auto' }}>
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Layers size={20} color="var(--gold-400)" />
@@ -948,20 +949,13 @@ export const KelasMapelPage: React.FC = () => {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
                   <div className="form-group">
                     <label className="form-label">Tingkat Pendidikan</label>
-                    <select
-                      className="form-select"
+                    <input
+                      type="text"
+                      className="form-input"
                       value={kelasFormData.tingkat}
                       onChange={(e) => setKelasFormData({ ...kelasFormData, tingkat: e.target.value })}
-                    >
-                      <option value="VII">Kelas VII (Tsanawiyah)</option>
-                      <option value="VIII">Kelas VIII (Tsanawiyah)</option>
-                      <option value="IX">Kelas IX (Tsanawiyah)</option>
-                      <option value="X">Kelas X (Aliyah)</option>
-                      <option value="XI">Kelas XI (Aliyah)</option>
-                      <option value="XII">Kelas XII (Aliyah)</option>
-                      <option value="Tahfidz">Program Khusus Tahfidz</option>
-                      <option value="I'dad">I'dad Lughowi</option>
-                    </select>
+                      placeholder="Contoh: Kelas X / VII / Semester 1"
+                    />
                   </div>
 
                   <div className="form-group">
@@ -972,7 +966,8 @@ export const KelasMapelPage: React.FC = () => {
                       max={60}
                       className="form-input"
                       value={kelasFormData.kapasitas}
-                      onChange={(e) => setKelasFormData({ ...kelasFormData, kapasitas: parseInt(e.target.value) || 30 })}
+                      onChange={(e) => setKelasFormData({ ...kelasFormData, kapasitas: e.target.value === '' ? '' : parseInt(e.target.value, 10) || '' })}
+                      placeholder="Contoh: 30"
                     />
                   </div>
                 </div>
@@ -999,13 +994,14 @@ export const KelasMapelPage: React.FC = () => {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Modal Form: Jenjang Pendidikan */}
-      {showJenjangModal && (
-        <div className="modal-overlay">
-          <div className="modal-container">
+      {showJenjangModal && createPortal(
+        <div className="modal-overlay" style={{ zIndex: 9999, padding: '16px' }}>
+          <div className="modal-container" style={{ maxHeight: '90vh', overflowY: 'auto' }}>
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <GraduationCap size={20} color="var(--gold-400)" />
@@ -1083,13 +1079,14 @@ export const KelasMapelPage: React.FC = () => {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Modal Form: Mapel */}
-      {showMapelModal && (
-        <div className="modal-overlay">
-          <div className="modal-container">
+      {showMapelModal && createPortal(
+        <div className="modal-overlay" style={{ zIndex: 9999, padding: '16px' }}>
+          <div className="modal-container" style={{ maxHeight: '90vh', overflowY: 'auto' }}>
             <div className="modal-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <BookOpen size={20} color="var(--gold-400)" />
@@ -1155,13 +1152,14 @@ export const KelasMapelPage: React.FC = () => {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Modal Konfirmasi Hapus */}
-      {showDeleteModal && (
-        <div className="modal-overlay">
-          <div className="modal-container" style={{ maxWidth: '440px' }}>
+      {showDeleteModal && createPortal(
+        <div className="modal-overlay" style={{ zIndex: 9999, padding: '16px' }}>
+          <div className="modal-container" style={{ maxWidth: '440px', maxHeight: '90vh', overflowY: 'auto' }}>
             <div className="modal-body" style={{ textAlign: 'center', padding: '32px 24px' }}>
               <div
                 style={{
@@ -1204,7 +1202,8 @@ export const KelasMapelPage: React.FC = () => {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

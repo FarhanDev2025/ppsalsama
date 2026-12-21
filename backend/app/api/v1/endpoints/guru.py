@@ -14,7 +14,7 @@ from app.core.security import allow_admin, allow_admin_guru, allow_all, hash_pas
 from app.models.models import (
     Guru, User, Role, UserStatus, AuditLog, JenisKelamin,
     Jadwal, AbsensiGuru, Perizinan, NilaiSantri, Notifikasi, PrestasiPoin,
-    JenjangPendidikan, Santri, Wali,
+    JenjangPendidikan, Santri, Wali, Kelas,
 )
 from app.schemas.schemas import (
     GuruCreateRequest, GuruUpdateRequest, GuruResponse, BaseResponse,
@@ -79,6 +79,32 @@ async def list_guru(
         .outerjoin(JenjangPendidikan, Guru.jenjang_id == JenjangPendidikan.id)
         .options(joinedload(Guru.jenjang))
     )
+
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
+
+    # Pembatasan RBAC untuk Wali Santri: hanya melihat guru yang mengajar kelas ananda
+    if role in ("wali", "wali_santri"):
+        wali_records = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalars().all()
+        child_ids = [w.santri_id for w in wali_records if w.santri_id]
+        if not child_ids:
+            query = query.where(Guru.id == -1)
+        else:
+            child_santris = (await db.execute(select(Santri).where(Santri.id.in_(child_ids)))).scalars().all()
+            valid_kelas_ids = [s.kelas_id for s in child_santris if s.kelas_id is not None]
+            valid_jenjang_ids = [s.jenjang_id for s in child_santris if s.jenjang_id is not None]
+            
+            allowed_guru_ids = set()
+            if valid_kelas_ids:
+                jadwal_guru_ids = (await db.execute(select(Jadwal.guru_id).where(Jadwal.kelas_id.in_(valid_kelas_ids)))).scalars().all()
+                allowed_guru_ids.update(g for g in jadwal_guru_ids if g is not None)
+                wk_ids = (await db.execute(select(Kelas.wali_kelas_id).where(Kelas.id.in_(valid_kelas_ids)))).scalars().all()
+                allowed_guru_ids.update(g for g in wk_ids if g is not None)
+
+            if allowed_guru_ids:
+                query = query.where(Guru.id.in_(allowed_guru_ids))
+            elif valid_jenjang_ids:
+                query = query.where(Guru.jenjang_id.in_(valid_jenjang_ids))
 
     # Search
     if search:

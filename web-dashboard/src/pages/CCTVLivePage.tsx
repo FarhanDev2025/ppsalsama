@@ -364,8 +364,10 @@ export const CCTVLivePage: React.FC = () => {
 
   const getActiveStreamUrl = () => {
     if (!selectedKamera) return '';
-    if (useProxy || forceProxy) {
-      return `${getApiBaseUrl()}/kamera/${selectedKamera.id}/live-feed?skip_frames=${skipFrames}&conf=${confThreshold}&t=${streamKey}`;
+    if (useProxy || forceProxy || !isAdmin) {
+      const token = localStorage.getItem('access_token') || '';
+      const tokenParam = token ? `&token=${encodeURIComponent(token)}` : '';
+      return `${getApiBaseUrl()}/kamera/${selectedKamera.id}/live-feed?skip_frames=${skipFrames}&conf=${confThreshold}${tokenParam}&t=${streamKey}`;
     }
     return selectedKamera.stream_url;
   };
@@ -505,16 +507,19 @@ export const CCTVLivePage: React.FC = () => {
               style={{ minWidth: '200px', maxWidth: '260px', fontSize: '0.84rem', fontWeight: 600 }}
               aria-label="Pilih Kamera CCTV"
             >
-              {kameras.map((k) => (
-                <option key={k.id} value={k.id}>
-                  {k.nama} ({k.lokasi || 'Kamera'})
-                </option>
-              ))}
+              {kameras.map((k) => {
+                const reason = (k as any).access_reason;
+                return (
+                  <option key={k.id} value={k.id}>
+                    {k.nama} ({k.lokasi || 'Kamera'}){!isAdmin && reason ? ` — ${reason}` : ''}
+                  </option>
+                );
+              })}
             </select>
           )}
 
-          {/* AI Inference Stream / Proxy Mode Control */}
-          {selectedKamera && (
+          {/* AI Inference Stream / Proxy Mode Control (Admin Only) */}
+          {isAdmin && selectedKamera && (
             <button
               type="button"
               onClick={() => {
@@ -576,6 +581,27 @@ export const CCTVLivePage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Friendly Empty Camera Banner for Guru */}
+      {!loading && !isAdmin && kameras.length === 0 && (
+        <div
+          className="card"
+          style={{
+            padding: '16px 20px',
+            backgroundColor: '#f8fafc',
+            border: '1px solid var(--border-subtle)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          <VideoOff size={20} color="var(--text-muted)" />
+          <span style={{ fontSize: '0.88rem', fontWeight: 600 }}>
+            Saat ini tidak ada jadwal mengajar aktif atau kelas binaan dengan kamera yang tersedia.
+          </span>
+        </div>
+      )}
 
       {/* Academic Schedule Validation Banner */}
       {scheduleStatus?.strict_schedule_attendance && (
@@ -956,21 +982,22 @@ export const CCTVLivePage: React.FC = () => {
           )}
         </div>
 
-        {/* Right Side: Stream Configuration Parameters */}
-        <div className="card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-              <Sliders size={18} color="var(--emerald-600)" />
-              <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-main)' }}>
-                Parameter Engine Kamera
-              </h3>
+        {/* Right Side: Stream Configuration Parameters (Admin Only) / Read-Only Info (Guru) */}
+        {isAdmin ? (
+          <div className="card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                <Sliders size={18} color="var(--emerald-600)" />
+                <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-main)' }}>
+                  Parameter Engine Kamera
+                </h3>
+              </div>
+              <p style={{ fontSize: '0.80rem', color: 'var(--text-secondary)' }}>
+                Inferensi real-time hardware lokal melalui proxy backend (port 8000)
+              </p>
             </div>
-            <p style={{ fontSize: '0.80rem', color: 'var(--text-secondary)' }}>
-              Inferensi real-time hardware lokal melalui proxy backend (port 8000)
-            </p>
-          </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div>
               <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: '6px' }}>
                 URL Sumber Kamera (Read-Only):
@@ -1069,6 +1096,34 @@ export const CCTVLivePage: React.FC = () => {
             </div>
           </div>
         </div>
+        ) : (
+          <div className="card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <ShieldCheck size={18} color="var(--emerald-600)" />
+              <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-main)' }}>
+                Mode Pantau Guru (Read-Only)
+              </h3>
+            </div>
+            <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+              Anda hanya dapat memantau kamera kelas yang sesuai dengan jadwal mengajar aktif saat ini atau kelas binaan Anda. Pengaturan sumber kamera, mode CV Lab, skip-frame, dan threshold AI dikelola oleh Administrator.
+            </p>
+            {selectedKamera && (
+              <div
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 'var(--radius-md)',
+                  backgroundColor: 'var(--emerald-50)',
+                  border: '1px solid var(--emerald-200)',
+                  fontSize: '0.82rem',
+                  color: 'var(--emerald-900)',
+                }}
+              >
+                <div><strong>Kamera Aktif:</strong> {selectedKamera.nama}</div>
+                <div><strong>Alasan Akses:</strong> {(selectedKamera as any).access_reason || 'Kelas Binaan'}</div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Detection Logs Section */}

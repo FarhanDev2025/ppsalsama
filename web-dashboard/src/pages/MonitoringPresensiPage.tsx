@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   RotateCcw,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { api } from '../services/api';
 import type { PresensiRecord, AbsensiGuruRecord, Kelas, Santri, ApiResponse } from '../types';
 
@@ -32,11 +33,13 @@ export interface MonitoringPresensiPageProps {
 export const MonitoringPresensiPage: React.FC<MonitoringPresensiPageProps> = ({
   initialTab = 'santri',
 }) => {
-  const [activeTab, setActiveTab] = useState<'santri' | 'guru'>(initialTab);
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+  const [activeTab, setActiveTab] = useState<'santri' | 'guru'>(isAdmin ? initialTab : 'santri');
 
   useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
+    setActiveTab(isAdmin ? initialTab : 'santri');
+  }, [initialTab, isAdmin]);
 
   // Santri state
   const [santriPresensi, setSantriPresensi] = useState<PresensiRecord[]>([]);
@@ -147,8 +150,10 @@ export const MonitoringPresensiPage: React.FC<MonitoringPresensiPageProps> = ({
   }, [fetchSantriPresensi]);
 
   useEffect(() => {
-    fetchGuruPresensi();
-  }, [fetchGuruPresensi]);
+    if (isAdmin) {
+      fetchGuruPresensi();
+    }
+  }, [fetchGuruPresensi, isAdmin]);
 
   // Open correction modal
   const handleOpenCorrection = (type: 'santri' | 'guru', item: any) => {
@@ -324,22 +329,24 @@ export const MonitoringPresensiPage: React.FC<MonitoringPresensiPageProps> = ({
           >
             Presensi Santri (AI CCTV)
           </button>
-          <button
-            onClick={() => setActiveTab('guru')}
-            style={{
-              padding: '8px 20px',
-              borderRadius: 'var(--radius-full)',
-              border: 'none',
-              fontSize: '0.86rem',
-              fontWeight: 700,
-              cursor: 'pointer',
-              backgroundColor: activeTab === 'guru' ? 'var(--emerald-700)' : 'transparent',
-              color: activeTab === 'guru' ? '#ffffff' : 'var(--text-secondary)',
-              transition: 'all var(--transition-fast)',
-            }}
-          >
-            Presensi Guru (GPS Geofence)
-          </button>
+          {isAdmin && (
+            <button
+              onClick={() => setActiveTab('guru')}
+              style={{
+                padding: '8px 20px',
+                borderRadius: 'var(--radius-full)',
+                border: 'none',
+                fontSize: '0.86rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                backgroundColor: activeTab === 'guru' ? 'var(--emerald-700)' : 'transparent',
+                color: activeTab === 'guru' ? '#ffffff' : 'var(--text-secondary)',
+                transition: 'all var(--transition-fast)',
+              }}
+            >
+              Presensi Guru (GPS Geofence)
+            </button>
+          )}
         </div>
       </div>
 

@@ -15,6 +15,7 @@ import {
   Search,
 } from 'lucide-react';
 import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import type { Kelas, ApiResponse } from '../types';
 
 type ReportPeriod = 'harian' | 'mingguan' | 'bulanan' | 'semester' | 'custom';
@@ -98,6 +99,10 @@ const EMPTY_SUMMARY: ReportSummaryStats = {
 };
 
 export const LaporanStatistikPage: React.FC = () => {
+  const { user } = useAuth();
+  const rawRole = String(user?.role || (user as any)?.role_nama || '').toLowerCase();
+  const isWali = rawRole === 'wali' || rawRole === 'wali_santri';
+
   const [period, setPeriod] = useState<ReportPeriod>('harian');
   const [selectedDate, setSelectedDate] = useState<string>(() => formatLocalIsoDate(new Date()));
   const [selectedMonth, setSelectedMonth] = useState<number>(() => new Date().getMonth() + 1);
@@ -138,7 +143,7 @@ export const LaporanStatistikPage: React.FC = () => {
 
   const buildQueryString = useCallback(
     (roleOverride?: 'santri' | 'guru', extra?: Record<string, string>) => {
-      const targetRole = roleOverride || activeCategory;
+      const targetRole = isWali ? 'santri' : (roleOverride || activeCategory);
       const params = new URLSearchParams();
       params.set('period', period);
       params.set('role', targetRole);
@@ -156,7 +161,7 @@ export const LaporanStatistikPage: React.FC = () => {
         params.set('tanggal_selesai', endDate);
       }
 
-      if (targetRole === 'santri' && selectedKelas !== 'all') {
+      if (!isWali && targetRole === 'santri' && selectedKelas !== 'all') {
         params.set('kelas_id', selectedKelas);
       }
       if (searchKeyword.trim() && !roleOverride) {
@@ -168,6 +173,7 @@ export const LaporanStatistikPage: React.FC = () => {
       return params.toString();
     },
     [
+      isWali,
       activeCategory,
       period,
       selectedDate,
@@ -183,34 +189,44 @@ export const LaporanStatistikPage: React.FC = () => {
 
   // Fetch initial classes
   useEffect(() => {
-    api
-      .get<ApiResponse<Kelas[]>>('/kelas/?per_page=50')
-      .then((res) => {
-        if (res && res.data) setKelasList(res.data);
-      })
-      .catch((err) => console.error('Gagal mengambil kelas:', err));
-  }, []);
+    if (!isWali) {
+      api
+        .get<ApiResponse<Kelas[]>>('/kelas/?per_page=50')
+        .then((res) => {
+          if (res && res.data) setKelasList(res.data);
+        })
+        .catch((err) => console.error('Gagal mengambil kelas:', err));
+    }
+  }, [isWali]);
 
   // Fetch synchronized report summary & preview rows from backend
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const activeQs = buildQueryString(undefined);
-      const otherRole: 'santri' | 'guru' = activeCategory === 'santri' ? 'guru' : 'santri';
-      const otherQs = buildQueryString(otherRole);
-
-      const [activeRes, otherRes] = await Promise.all([
-        api.get<ReportSummaryApiResponse>(`/reports/summary?${activeQs}`),
-        api.get<ReportSummaryApiResponse>(`/reports/summary?${otherQs}`).catch(() => null),
-      ]);
-
-      setActiveReport(activeRes);
-      if (activeCategory === 'santri') {
+      if (isWali) {
+        const activeQs = buildQueryString('santri');
+        const activeRes = await api.get<ReportSummaryApiResponse>(`/reports/summary?${activeQs}`);
+        setActiveReport(activeRes);
         setSantriSummary(activeRes?.summary || EMPTY_SUMMARY);
-        if (otherRes?.summary) setGuruSummary(otherRes.summary);
+        setGuruSummary(EMPTY_SUMMARY);
       } else {
-        setGuruSummary(activeRes?.summary || EMPTY_SUMMARY);
-        if (otherRes?.summary) setSantriSummary(otherRes.summary);
+        const activeQs = buildQueryString(undefined);
+        const otherRole: 'santri' | 'guru' = activeCategory === 'santri' ? 'guru' : 'santri';
+        const otherQs = buildQueryString(otherRole);
+
+        const [activeRes, otherRes] = await Promise.all([
+          api.get<ReportSummaryApiResponse>(`/reports/summary?${activeQs}`),
+          api.get<ReportSummaryApiResponse>(`/reports/summary?${otherQs}`).catch(() => null),
+        ]);
+
+        setActiveReport(activeRes);
+        if (activeCategory === 'santri') {
+          setSantriSummary(activeRes?.summary || EMPTY_SUMMARY);
+          if (otherRes?.summary) setGuruSummary(otherRes.summary);
+        } else {
+          setGuruSummary(activeRes?.summary || EMPTY_SUMMARY);
+          if (otherRes?.summary) setSantriSummary(otherRes.summary);
+        }
       }
     } catch (err: any) {
       console.error('Error fetching laporan data:', err);
@@ -218,7 +234,7 @@ export const LaporanStatistikPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [buildQueryString, activeCategory]);
+  }, [buildQueryString, activeCategory, isWali]);
 
   useEffect(() => {
     fetchData();
@@ -841,31 +857,43 @@ export const LaporanStatistikPage: React.FC = () => {
             paddingTop: '14px',
           }}
         >
-          {/* Category Tabs: Santri vs Guru */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <button
-              data-testid="report-role-santri"
-              onClick={() => setActiveCategory('santri')}
-              className={`btn btn-sm ${activeCategory === 'santri' ? 'btn-primary' : 'btn-secondary'}`}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            >
-              <Users size={14} />
-              Presensi Santri ({santriSummary.total_records})
-            </button>
-            <button
-              data-testid="report-role-guru"
-              onClick={() => setActiveCategory('guru')}
-              className={`btn btn-sm ${activeCategory === 'guru' ? 'btn-primary' : 'btn-secondary'}`}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-            >
-              <GraduationCap size={14} />
-              Presensi Asatidz ({guruSummary.total_records})
-            </button>
-          </div>
+          {/* Category Tabs: Santri vs Guru (Khusus Non-Wali) */}
+          {!isWali ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button
+                data-testid="report-role-santri"
+                onClick={() => setActiveCategory('santri')}
+                className={`btn btn-sm ${activeCategory === 'santri' ? 'btn-primary' : 'btn-secondary'}`}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <Users size={14} />
+                Presensi Santri ({santriSummary.total_records})
+              </button>
+              <button
+                data-testid="report-role-guru"
+                onClick={() => setActiveCategory('guru')}
+                className={`btn btn-sm ${activeCategory === 'guru' ? 'btn-primary' : 'btn-secondary'}`}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <GraduationCap size={14} />
+                Presensi Asatidz ({guruSummary.total_records})
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <span
+                className="badge badge-emerald"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 14px', fontSize: '0.85rem' }}
+              >
+                <Users size={14} />
+                Rekapan Presensi Ananda
+              </span>
+            </div>
+          )}
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, justifyContent: 'flex-end', minWidth: '280px' }}>
-            {/* Kelas filter (only for Santri) */}
-            {activeCategory === 'santri' && (
+            {/* Kelas filter (only for Santri non-Wali) */}
+            {!isWali && activeCategory === 'santri' && (
               <select
                 data-testid="report-kelas-select"
                 value={selectedKelas}

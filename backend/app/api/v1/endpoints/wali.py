@@ -2,6 +2,7 @@
 Pesantren AI System - Wali & Relasi Wali-Santri Endpoints
 CRUD and relational linking between Wali and Santri with RBAC integration.
 """
+from datetime import date
 from typing import Optional, List
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +14,7 @@ from app.core.database import get_db
 from app.core.security import allow_admin, allow_admin_guru, allow_wali, allow_all, hash_password
 from app.models.models import (
     Wali, Santri, User, Role, UserStatus, JenisKelamin, Kelas, AuditLog,
-    Notifikasi, Perizinan,
+    Notifikasi, Perizinan, AbsensiSantri,
 )
 from app.schemas.schemas import (
     WaliCreateRequest, WaliUpdateRequest, WaliResponse, BaseResponse,
@@ -36,7 +37,7 @@ async def list_wali(
     List relasi data wali santri dengan pagination dan filter.
     Dapat diakses oleh: Admin & Guru.
     """
-    query = select(Wali).options(joinedload(Wali.santri))
+    query = select(Wali).options(joinedload(Wali.santri), joinedload(Wali.user))
 
     if search:
         search_term = f"%{search}%"
@@ -66,6 +67,8 @@ async def list_wali(
     for w in items:
         resp = WaliResponse.model_validate(w)
         resp.santri_nama = w.santri.nama_lengkap if w.santri else None
+        resp.username = w.user.username if w.user else None
+        resp.email = w.user.email if w.user else None
         data.append(resp)
 
     return {
@@ -99,21 +102,39 @@ async def get_my_children(
     wali_records = result.scalars().all()
 
     children = []
+    today = date.today()
     for w in wali_records:
         if w.santri:
             s = w.santri
+            today_presensi = (
+                await db.execute(
+                    select(AbsensiSantri).where(
+                        AbsensiSantri.santri_id == s.id,
+                        AbsensiSantri.tanggal == today,
+                    )
+                )
+            ).scalar_one_or_none()
+            status_hari_ini = today_presensi.status.value if today_presensi else "belum_hadir"
+            jam_hadir = today_presensi.waktu_masuk.strftime("%H:%M") if (today_presensi and today_presensi.waktu_masuk) else "-"
+
             children.append({
+                "id": s.id,
                 "wali_id": w.id,
                 "santri_id": s.id,
                 "nis": s.nis,
+                "nisn": s.nis,
                 "nama_lengkap": s.nama_lengkap,
+                "nama": s.nama_lengkap,
                 "jenis_kelamin": s.jenis_kelamin.value if hasattr(s.jenis_kelamin, 'value') else s.jenis_kelamin,
                 "kelas_id": s.kelas_id,
                 "kelas_nama": s.kelas.nama_kelas if s.kelas else None,
                 "hubungan": w.hubungan,
                 "foto": s.foto,
+                "foto_url": s.foto,
                 "face_registered": s.face_registered,
                 "is_active": s.is_active,
+                "status_hari_ini": status_hari_ini,
+                "jam_hadir": jam_hadir,
             })
 
     return {
@@ -170,6 +191,9 @@ async def create_wali(
 
     # Tentukan user_id target
     target_user_id = req.user_id
+    target_username = None
+    target_email = None
+
     if role in ("wali", "wali_santri"):
         # Wali hanya boleh mendaftarkan untuk dirinya sendiri
         target_user_id = caller_id
@@ -177,25 +201,46 @@ async def create_wali(
         if target_user_id is None:
             # Otomatis buatkan akun User untuk Wali dengan password ter-hash
             role_wali = (await db.execute(select(Role).where(Role.nama.in_(["wali", "wali_santri"])))).scalars().first()
-            seed = req.nama_lengkap.lower().replace(" ", "_")
-            clean_user = "".join(c for c in seed if c.isalnum() or c == "_").lower()
-            prefix = f"wali_{clean_user}"
-            test_username = prefix
-            counter = 1
-            while (await db.execute(select(User).where(User.username == test_username))).scalar_one_or_none():
-                test_username = f"{prefix}_{counter}"
-                counter += 1
 
-            test_email = req.email or f"{test_username}@pesantren.id"
-            while (await db.execute(select(User).where(User.email == test_email))).scalar_one_or_none():
-                test_email = f"{test_username}_{counter}@pesantren.id"
-                counter += 1
+            # ── 1. Username handling (Wajib dari UI, auto-generate fallback) ──
+            if req.username and req.username.strip():
+                clean_username = req.username.strip().lower()
+                existing_u = (await db.execute(select(User).where(func.lower(User.username) == clean_username))).scalar_one_or_none()
+                if existing_u:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Username '{clean_username}' sudah digunakan oleh akun lain. Silakan gunakan username berbeda.",
+                    )
+                target_username = clean_username
+            else:
+                seed = req.nama_lengkap.lower().replace(" ", "_")
+                clean_user = "".join(c for c in seed if c.isalnum() or c == "_").lower()
+                prefix = f"wali_{clean_user}"
+                target_username = prefix
+                counter = 1
+                while (await db.execute(select(User).where(User.username == target_username))).scalar_one_or_none():
+                    target_username = f"{prefix}_{counter}"
+                    counter += 1
 
-            pass_raw = req.password or "PasswordWali123!"
+            # ── 2. Email handling (Opsional / Nullable) ──
+            clean_email = req.email.strip().lower() if req.email and req.email.strip() else None
+            if clean_email:
+                existing_e = (await db.execute(select(User).where(func.lower(User.email) == clean_email))).scalar_one_or_none()
+                if existing_e:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Email '{clean_email}' sudah terdaftar pada akun lain.",
+                    )
+                target_email = clean_email
+            else:
+                target_email = None
+
+            # ── 3. Password default: 12345678 jika kosong ──
+            pass_raw = req.password.strip() if req.password and req.password.strip() else "12345678"
             clean_jk = JenisKelamin.PEREMPUAN if (req.jenis_kelamin and "perempuan" in req.jenis_kelamin.lower()) else JenisKelamin.LAKI_LAKI
             new_user = User(
-                username=test_username,
-                email=test_email,
+                username=target_username,
+                email=target_email,
                 password_hash=hash_password(pass_raw),
                 nama_lengkap=req.nama_lengkap,
                 no_telepon=req.no_telepon,
@@ -259,13 +304,15 @@ async def create_wali(
         action="LINK_WALI_SANTRI",
         entity_type="wali",
         entity_id=wali.id,
-        detail=f"User {caller_id} menghubungkan Wali '{wali.nama_lengkap}' (User ID: {target_user_id}) ke Santri '{santri.nama_lengkap}' (Santri ID: {santri.id})",
+        detail=f"User {caller_id} menghubungkan Wali '{wali.nama_lengkap}' (User ID: {target_user_id}, Username: {target_username or user.username}) ke Santri '{santri.nama_lengkap}' (Santri ID: {santri.id})",
     ))
 
     logger.info(f"Wali linked: ID {wali.id}, User {target_user_id} -> Santri {santri.id}")
 
     resp = WaliResponse.model_validate(wali)
     resp.santri_nama = santri.nama_lengkap
+    resp.username = target_username if target_username else (user.username if user else None)
+    resp.email = target_email if target_email is not None else (user.email if user else None)
     return resp
 
 
@@ -280,7 +327,7 @@ async def get_wali(
     Dapat diakses oleh: Admin, Guru, atau Wali bersangkutan.
     """
     result = await db.execute(
-        select(Wali).options(joinedload(Wali.santri)).where(Wali.id == wali_id)
+        select(Wali).options(joinedload(Wali.santri), joinedload(Wali.user)).where(Wali.id == wali_id)
     )
     wali = result.scalar_one_or_none()
     if not wali:
@@ -294,6 +341,8 @@ async def get_wali(
 
     resp = WaliResponse.model_validate(wali)
     resp.santri_nama = wali.santri.nama_lengkap if wali.santri else None
+    resp.username = wali.user.username if wali.user else None
+    resp.email = wali.user.email if wali.user else None
     return resp
 
 
@@ -309,7 +358,7 @@ async def update_wali(
     Admin atau Wali pemilik akun dapat memperbarui data ini.
     """
     result = await db.execute(
-        select(Wali).options(joinedload(Wali.santri)).where(Wali.id == wali_id)
+        select(Wali).options(joinedload(Wali.santri), joinedload(Wali.user)).where(Wali.id == wali_id)
     )
     wali = result.scalar_one_or_none()
     if not wali:
@@ -322,11 +371,28 @@ async def update_wali(
 
     update_data = req.model_dump(exclude_unset=True)
     pass_new = update_data.pop("password", None)
+    user_obj = wali.user
     if wali.user_id:
-        user_obj = (await db.execute(select(User).where(User.id == wali.user_id))).scalar_one_or_none()
+        if not user_obj:
+            user_obj = (await db.execute(select(User).where(User.id == wali.user_id))).scalar_one_or_none()
         if user_obj:
             if pass_new:
                 user_obj.password_hash = hash_password(pass_new)
+            if "username" in update_data and update_data["username"]:
+                new_uname = str(update_data["username"]).strip().lower()
+                if new_uname != user_obj.username:
+                    existing_u = (await db.execute(select(User).where(func.lower(User.username) == new_uname))).scalar_one_or_none()
+                    if existing_u:
+                        raise HTTPException(status_code=400, detail=f"Username '{new_uname}' sudah digunakan.")
+                    user_obj.username = new_uname
+            if "email" in update_data:
+                new_email = str(update_data["email"]).strip().lower() if update_data["email"] and str(update_data["email"]).strip() else None
+                if new_email != user_obj.email:
+                    if new_email:
+                        existing_e = (await db.execute(select(User).where(func.lower(User.email) == new_email))).scalar_one_or_none()
+                        if existing_e:
+                            raise HTTPException(status_code=400, detail=f"Email '{new_email}' sudah terdaftar.")
+                    user_obj.email = new_email
             user_fields = ["nama_lengkap", "no_telepon", "alamat", "tempat_lahir", "tanggal_lahir"]
             for uf in user_fields:
                 if uf in update_data and update_data[uf] is not None:
@@ -355,6 +421,8 @@ async def update_wali(
     await db.flush()
     resp = WaliResponse.model_validate(wali)
     resp.santri_nama = wali.santri.nama_lengkap if wali.santri else None
+    resp.username = user_obj.username if user_obj else None
+    resp.email = user_obj.email if user_obj else None
     return resp
 
 

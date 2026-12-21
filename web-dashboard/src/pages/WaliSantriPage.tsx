@@ -31,6 +31,8 @@ export const WaliSantriPage: React.FC = () => {
   // Form input states
   const [formData, setFormData] = useState({
     nama_lengkap: '',
+    username: '',
+    email: '',
     password: '',
     confirm_password: '',
     santri_id: '',
@@ -94,6 +96,8 @@ export const WaliSantriPage: React.FC = () => {
     setEditingId(null);
     setFormData({
       nama_lengkap: '',
+      username: '',
+      email: '',
       password: '',
       confirm_password: '',
       santri_id: santriList.length > 0 ? String(santriList[0].id) : '',
@@ -113,6 +117,8 @@ export const WaliSantriPage: React.FC = () => {
     setEditingId(w.id);
     setFormData({
       nama_lengkap: w.nama_lengkap,
+      username: w.username || '',
+      email: w.email || '',
       password: '',
       confirm_password: '',
       santri_id: String(w.santri_id),
@@ -134,8 +140,8 @@ export const WaliSantriPage: React.FC = () => {
       return;
     }
 
-    if (!isEditing && !formData.password) {
-      showToast('error', 'Kata sandi akun wali wajib diisi!');
+    if (!isEditing && !formData.username.trim()) {
+      showToast('error', 'Username akun wali santri wajib diisi sebagai ID login utama!');
       return;
     }
 
@@ -144,15 +150,9 @@ export const WaliSantriPage: React.FC = () => {
       return;
     }
 
-    if (!isEditing && formData.password !== formData.confirm_password) {
-      showToast('error', 'Konfirmasi kata sandi tidak cocok!');
-      return;
-    }
-
     try {
-      const payload = {
+      const payload: Record<string, any> = {
         nama_lengkap: formData.nama_lengkap,
-        password: formData.password ? formData.password : undefined,
         santri_id: parseInt(formData.santri_id),
         hubungan: formData.hubungan,
         jenis_kelamin: formData.jenis_kelamin,
@@ -162,6 +162,20 @@ export const WaliSantriPage: React.FC = () => {
         pekerjaan: formData.pekerjaan || undefined,
         alamat: formData.alamat || undefined,
       };
+
+      if (formData.username.trim()) {
+        payload.username = formData.username.trim();
+      }
+
+      if (formData.email.trim()) {
+        payload.email = formData.email.trim();
+      }
+
+      if (formData.password.trim()) {
+        payload.password = formData.password.trim();
+      } else if (!isEditing) {
+        payload.password = '12345678';
+      }
 
       if (isEditing && editingId) {
         await api.put(`/wali/${editingId}`, payload);
@@ -382,7 +396,14 @@ export const WaliSantriPage: React.FC = () => {
                         >
                           <User size={16} />
                         </div>
-                        <div style={{ fontWeight: 700, color: 'var(--text-main)' }}>{w.nama_lengkap}</div>
+                        <div>
+                          <div style={{ fontWeight: 700, color: 'var(--text-main)' }}>{w.nama_lengkap}</div>
+                          {w.username && (
+                            <div style={{ fontSize: '0.75rem', color: 'var(--emerald-700)', fontWeight: 600 }}>
+                              @{w.username} {w.email ? `• ${w.email}` : ''}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </td>
                     <td>
@@ -470,6 +491,39 @@ export const WaliSantriPage: React.FC = () => {
                     placeholder="Contoh: H. Agus Subagyo, S.E."
                     required
                   />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+                  <div className="form-group">
+                    <label className="form-label">Username Akun Login *</label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      value={formData.username}
+                      onChange={(e) => setFormData({ ...formData, username: e.target.value.toLowerCase().replace(/\s+/g, '') })}
+                      placeholder="Contoh: agus_subagyo"
+                      required={!isEditing}
+                    />
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
+                      ID login utama untuk masuk ke aplikasi Wali Santri.
+                    </span>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">
+                      Email (Gmail) <span style={{ color: 'var(--text-muted)', fontWeight: 400 }}>(Opsional)</span>
+                    </label>
+                    <input
+                      type="email"
+                      className="form-input"
+                      value={formData.email}
+                      onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                      placeholder="Contoh: agus.subagyo@gmail.com"
+                    />
+                    <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
+                      Bisa dikosongkan jika wali belum memiliki email.
+                    </span>
+                  </div>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
@@ -578,32 +632,33 @@ export const WaliSantriPage: React.FC = () => {
 
                 <div className="form-group">
                   <label className="form-label">
-                    {isEditing ? 'Kata Sandi Baru (Kosongkan jika tidak ingin diubah)' : 'Kata Sandi Akun Wali *'}
+                    {isEditing ? 'Kata Sandi Baru (Kosongkan jika tidak ingin diubah)' : 'Kata Sandi Akun Wali (Opsional)'}
                   </label>
                   <input
                     type="password"
                     className="form-input"
                     value={formData.password}
                     onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                    placeholder={isEditing ? 'Masukkan kata sandi baru jika ingin mengubah' : 'Minimal 6 karakter untuk login wali murid'}
-                    required={!isEditing}
+                    placeholder={isEditing ? 'Masukkan kata sandi baru jika ingin mengubah' : 'Password default: 12345678'}
                   />
                   <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px', display: 'block' }}>
-                    {isEditing ? 'Biarkan kosong bila tidak ingin mengganti kata sandi.' : 'Kata sandi ini digunakan wali santri untuk masuk ke aplikasi wali murid.'}
+                    {isEditing
+                      ? 'Biarkan kosong bila tidak ingin mengganti kata sandi.'
+                      : 'Password default untuk akun baru adalah 12345678'}
                   </span>
                 </div>
 
                 <div className="form-group">
                   <label className="form-label">
-                    {isEditing ? 'Konfirmasi Kata Sandi Baru' : 'Konfirmasi Kata Sandi *'}
+                    {isEditing ? 'Konfirmasi Kata Sandi Baru' : 'Konfirmasi Kata Sandi (Opsional)'}
                   </label>
                   <input
                     type="password"
                     className="form-input"
                     value={formData.confirm_password}
                     onChange={(e) => setFormData({ ...formData, confirm_password: e.target.value })}
-                    placeholder={isEditing ? 'Ulangi kata sandi baru jika ingin mengubah' : 'Ulangi kata sandi akun wali murid'}
-                    required={!isEditing || Boolean(formData.password)}
+                    placeholder={isEditing ? 'Ulangi kata sandi baru jika ingin mengubah' : 'Ulangi kata sandi jika mengisi kata sandi baru'}
+                    required={Boolean(formData.password)}
                   />
                 </div>
               </div>

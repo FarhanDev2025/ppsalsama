@@ -769,17 +769,43 @@ async def list_recognition_events(
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
     is_matched: Optional[bool] = Query(None),
+    kamera_id: Optional[int] = Query(None),
     payload: dict = Depends(allow_all),
     db: AsyncSession = Depends(get_db),
 ):
-    """Daftar rekaman deteksi biometrik & pelacakan AI CCTV (recognition_events)."""
+    """Daftar rekaman deteksi biometrik & pelacakan AI CCTV (recognition_events) dengan RBAC."""
+    from app.api.v1.endpoints.kamera import resolve_guru_allowed_cameras
+
     role = (payload.get("role") or "").lower()
     user_id = int(payload["sub"])
-    stmt = select(RecognitionEvent).options(
-        joinedload(RecognitionEvent.santri),
-        joinedload(RecognitionEvent.kamera),
+    stmt = (
+        select(RecognitionEvent)
+        .outerjoin(Santri, RecognitionEvent.santri_id == Santri.id)
+        .options(
+            joinedload(RecognitionEvent.santri),
+            joinedload(RecognitionEvent.kamera),
+        )
     )
-    if role in ("wali", "wali_santri"):
+    if role in ("guru", "dewan_guru"):
+        g = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
+        if not g:
+            return {"success": True, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
+        allowed_cam_map = await resolve_guru_allowed_cameras(db, user_id)
+        allowed_cam_ids = list(allowed_cam_map.keys())
+        if kamera_id is not None and kamera_id not in allowed_cam_ids:
+            raise HTTPException(status_code=403, detail="Anda tidak memiliki akses ke log deteksi kamera kelas lain.")
+        guru_kelas_ids = (
+            await db.execute(select(Jadwal.kelas_id).where(Jadwal.guru_id == g.id, Jadwal.is_active == True).distinct())
+        ).scalars().all()
+        if not guru_kelas_ids and not allowed_cam_ids:
+            return {"success": True, "data": [], "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0}}
+        conds = []
+        if guru_kelas_ids:
+            conds.append(Santri.kelas_id.in_(guru_kelas_ids))
+        if allowed_cam_ids:
+            conds.append(and_(RecognitionEvent.santri_id.is_(None), RecognitionEvent.kamera_id.in_(allowed_cam_ids)))
+        stmt = stmt.where(or_(*conds))
+    elif role in ("wali", "wali_santri"):
         wali_records = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalars().all()
         child_ids = [w.santri_id for w in wali_records if w.santri_id]
         stmt = stmt.where(RecognitionEvent.santri_id.in_(child_ids))
@@ -787,6 +813,8 @@ async def list_recognition_events(
         santri_obj = (await db.execute(select(Santri).where(Santri.user_id == user_id))).scalar_one_or_none()
         if santri_obj:
             stmt = stmt.where(RecognitionEvent.santri_id == santri_obj.id)
+    if kamera_id is not None:
+        stmt = stmt.where(RecognitionEvent.kamera_id == kamera_id)
     if is_matched is not None:
         stmt = stmt.where(RecognitionEvent.is_matched == is_matched)
 

@@ -10,6 +10,7 @@ import '../../../core/providers/presensi_provider.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/hijri_date_helper.dart';
 import '../../ai_assistant/ai_assistant_page.dart';
+import '../../cctv/cctv_monitoring_page.dart';
 import '../../auth/login_page.dart';
 import '../../crud/santri_crud_page.dart';
 import '../../guru/jadwal_page.dart';
@@ -26,6 +27,7 @@ import '../widgets/rekap_absensi_global_card.dart';
 class GuruBerandaView extends StatefulWidget {
   final VoidCallback? onOpenDrawer;
   final VoidCallback? onOpenPresensiTab;
+  final VoidCallback? onOpenMandiriTab;
   final VoidCallback? onOpenJadwalTab;
   final VoidCallback? onOpenIzinTab;
 
@@ -33,6 +35,7 @@ class GuruBerandaView extends StatefulWidget {
     super.key,
     this.onOpenDrawer,
     this.onOpenPresensiTab,
+    this.onOpenMandiriTab,
     this.onOpenJadwalTab,
     this.onOpenIzinTab,
   });
@@ -443,17 +446,17 @@ class _GuruBerandaViewState extends State<GuruBerandaView> {
           ),
           const SizedBox(height: 12),
 
-          // ── 8 Grid Menu Sesuai Aturan Spesifik Sistem Absensi Pesantren ──
+          // ── Grid Menu Dewan Guru Sesuai Aturan Spesifik Sistem Absensi Pesantren ──
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: GridView(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 4,
+                crossAxisCount: 3,
                 mainAxisExtent: 104,
                 mainAxisSpacing: 12,
-                crossAxisSpacing: 8,
+                crossAxisSpacing: 10,
               ),
               children: [
                 // 1. Jadwal Mengajar Guru
@@ -504,21 +507,7 @@ class _GuruBerandaViewState extends State<GuruBerandaView> {
                     );
                   },
                 ),
-                // 5. Perizinan Guru
-                _buildGridMenuItem(
-                  icon: Icons.assignment_outlined,
-                  label: 'Perizinan\nGuru',
-                  onTap: () {
-                    if (widget.onOpenIzinTab != null) {
-                      widget.onOpenIzinTab!();
-                    } else {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(builder: (_) => const PerizinanPage(showBackButton: true)),
-                      );
-                    }
-                  },
-                ),
-                // 6. Rekap & Laporan KBM
+                // 5. Rekap & Laporan KBM
                 _buildGridMenuItem(
                   icon: Icons.description_outlined,
                   label: 'Rekap &\nLaporan KBM',
@@ -528,17 +517,7 @@ class _GuruBerandaViewState extends State<GuruBerandaView> {
                     );
                   },
                 ),
-                // 7. Presensi Mandiri Guru (GPS & Selfie)
-                _buildGridMenuItem(
-                  icon: Icons.location_on_outlined,
-                  label: 'Presensi\nMandiri',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const PresensiGuruPage()),
-                    );
-                  },
-                ),
-                // 8. Asisten AI Akademik Guru
+                // 6. Asisten AI Akademik Guru
                 _buildGridMenuItem(
                   icon: Icons.auto_awesome,
                   label: 'Asisten AI\nAkademik',
@@ -546,6 +525,16 @@ class _GuruBerandaViewState extends State<GuruBerandaView> {
                   onTap: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(builder: (_) => const AIAssistantPage()),
+                    );
+                  },
+                ),
+                // 7. Monitoring AI CCTV (Read-Only Guru)
+                _buildGridMenuItem(
+                  icon: Icons.videocam_outlined,
+                  label: 'Monitoring AI\nCCTV',
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const CctvMonitoringPage(showBackButton: true)),
                     );
                   },
                 ),

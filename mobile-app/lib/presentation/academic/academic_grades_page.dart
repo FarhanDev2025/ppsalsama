@@ -56,12 +56,14 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
   String _selectedSemester = 'all'; // 'all' | 'ganjil' | 'genap'
   String _selectedTahunAjaran = 'all'; // 'all' | 'YYYY/YYYY'
   int? _selectedMapelId;
+  int? _selectedGuruId;
   String _selectedKategori = 'all';
   final TextEditingController _searchCtrl = TextEditingController();
 
   // Dropdown options
   List<Map<String, dynamic>> _kelasList = [];
   List<Map<String, dynamic>> _mapelList = [];
+  List<Map<String, dynamic>> _guruList = [];
   List<Map<String, dynamic>> _santriList = [];
   List<String> _tahunAjaranOptions = [];
 
@@ -112,13 +114,24 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
     }
   }
 
+  bool get isWali {
+    final role = _resolveUserRole(context, listen: false);
+    return role == AppConstants.roleWali || role == AppConstants.roleWaliSantri;
+  }
+
   Map<String, dynamic> _buildFilterQueryParams({String? extraFormat}) {
+    final role = _resolveUserRole(context, listen: false);
+    final isWali = role == AppConstants.roleWali || role == AppConstants.roleWaliSantri;
     final map = <String, dynamic>{};
-    if (_selectedKelasId != null) map['kelas'] = _selectedKelasId;
+    if (!isWali && _selectedKelasId != null) map['kelas'] = _selectedKelasId;
     if (_selectedSemester != 'all') map['semester'] = _selectedSemester;
     if (_selectedTahunAjaran != 'all') map['tahun_ajaran'] = _selectedTahunAjaran;
     if (_selectedMapelId != null) map['mata_pelajaran'] = _selectedMapelId;
-    if (_selectedKategori != 'all') map['kategori_nilai'] = _selectedKategori;
+    if (_selectedGuruId != null) map['guru_id'] = _selectedGuruId;
+    if (_selectedKategori != 'all') {
+      map['kategori_nilai'] = _selectedKategori;
+      map['jenis_ujian'] = _selectedKategori;
+    }
     final q = _searchCtrl.text.trim();
     if (q.isNotEmpty) map['search'] = q;
     if (extraFormat != null) map['format'] = extraFormat;
@@ -129,6 +142,7 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
     try {
       List<Map<String, dynamic>> kelasItems = [];
       List<Map<String, dynamic>> mapelItems = [];
+      List<Map<String, dynamic>> guruItems = [];
 
       if (widget.fetchKelasHandler != null) {
         kelasItems = await widget.fetchKelasHandler!();
@@ -154,10 +168,19 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
         } catch (_) {}
       }
 
+      try {
+        final guruRes = await DioClient().get('/guru/', queryParameters: {'per_page': 100});
+        final raw = guruRes.data is Map ? (guruRes.data['data'] ?? []) : [];
+        if (raw is List) {
+          guruItems = raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        }
+      } catch (_) {}
+
       if (mounted) {
         setState(() {
           if (kelasItems.isNotEmpty) _kelasList = kelasItems;
           if (mapelItems.isNotEmpty) _mapelList = mapelItems;
+          if (guruItems.isNotEmpty) _guruList = guruItems;
         });
       }
 
@@ -249,13 +272,15 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
   void _resetFilters() {
     final role = _resolveUserRole(context, listen: false);
     final isSantri = role == AppConstants.roleSantri;
+    final isWali = role == AppConstants.roleWali || role == AppConstants.roleWaliSantri;
     setState(() {
-      if (!isSantri) {
+      if (!isSantri && !isWali) {
         _selectedKelasId = null;
       }
       _selectedSemester = 'all';
       _selectedTahunAjaran = 'all';
       _selectedMapelId = null;
+      _selectedGuruId = null;
       _selectedKategori = 'all';
       _searchCtrl.clear();
     });
@@ -416,7 +441,9 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Kelas: ${_metadata['kelas_nama'] ?? 'Semua Kelas'} • ${_metadata['semester_label'] ?? 'Semua Semester'}',
+                    isWali
+                        ? '${(_metadata['kelas_nama'] != null && _metadata['kelas_nama'] != 'Semua Kelas') ? 'Kelas: ${_metadata['kelas_nama']} • ' : ''}${_metadata['semester_label'] ?? 'Semua Semester'}'
+                        : 'Kelas: ${_metadata['kelas_nama'] ?? 'Semua Kelas'} • ${_metadata['semester_label'] ?? 'Semua Semester'}',
                     style: const TextStyle(fontSize: 11.5, color: AppColors.textMain),
                   ),
                   Text(
@@ -575,7 +602,9 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '${_metadata['kelas_nama'] ?? 'Semua Kelas'} • ${_metadata['semester_label'] ?? 'Semua Semester'} • Total: $rowCount Baris (UTF-8)',
+                      isWali
+                          ? '${(_metadata['kelas_nama'] != null && _metadata['kelas_nama'] != 'Semua Kelas') ? '${_metadata['kelas_nama']} • ' : ''}${_metadata['semester_label'] ?? 'Semua Semester'} • Total: $rowCount Baris (UTF-8)'
+                          : '${_metadata['kelas_nama'] ?? 'Semua Kelas'} • ${_metadata['semester_label'] ?? 'Semua Semester'} • Total: $rowCount Baris (UTF-8)',
                       style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textMain),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -950,13 +979,17 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
     return 'D';
   }
 
-  bool get _hasActiveFilters =>
-      _selectedKelasId != null ||
-      _selectedSemester != 'all' ||
-      _selectedTahunAjaran != 'all' ||
-      _selectedMapelId != null ||
-      _selectedKategori != 'all' ||
-      _searchCtrl.text.trim().isNotEmpty;
+  bool get _hasActiveFilters {
+    final role = _resolveUserRole(context, listen: false);
+    final isWali = role == AppConstants.roleWali || role == AppConstants.roleWaliSantri;
+    return (!isWali && _selectedKelasId != null) ||
+        _selectedSemester != 'all' ||
+        _selectedTahunAjaran != 'all' ||
+        _selectedMapelId != null ||
+        _selectedGuruId != null ||
+        _selectedKategori != 'all' ||
+        _searchCtrl.text.trim().isNotEmpty;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -964,7 +997,7 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
     final isAdmin = role == AppConstants.roleAdmin;
     final isGuru = role == AppConstants.roleGuru;
     final isSantri = role == AppConstants.roleSantri;
-    final isWali = role == AppConstants.roleWali;
+    final isWali = role == AppConstants.roleWali || role == AppConstants.roleWaliSantri;
 
     String pageTitle = 'Nilai Akademik & Ujian';
     if (isSantri) pageTitle = 'Rekap & Laporan Nilai';
@@ -975,6 +1008,9 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
         : null;
     final int? safeMapelId = _mapelList.any((m) => (m['id'] as num?)?.toInt() == _selectedMapelId)
         ? _selectedMapelId
+        : null;
+    final int? safeGuruId = _guruList.any((g) => (g['id'] as num?)?.toInt() == _selectedGuruId)
+        ? _selectedGuruId
         : null;
     final String safeAy = _tahunAjaranOptions.contains(_selectedTahunAjaran) ? _selectedTahunAjaran : 'all';
 
@@ -1193,10 +1229,10 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
                     ),
                     const SizedBox(height: 10),
 
-                    // Kelas Dropdown / Lock for Santri
-                    if (isSantri)
+                    // Kelas: Teks statis untuk Wali, Terkunci untuk Santri, Dropdown untuk Admin/Guru
+                    if (isWali) ...[
                       Container(
-                        key: const ValueKey('academic_kelas_locked_santri'),
+                        key: const ValueKey('academic_kelas_wali_static'),
                         width: double.infinity,
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                         decoration: BoxDecoration(
@@ -1214,60 +1250,127 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
                                     ? 'Kelas: ${_metadata['kelas_nama']}'
                                     : (_grades.isNotEmpty && _grades[0]['kelas_nama'] != null
                                         ? 'Kelas: ${_grades[0]['kelas_nama']}'
-                                        : 'Kelas Anda (Terkunci)'),
+                                        : 'Kelas Ananda'),
                                 style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppColors.textMain),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                              decoration: BoxDecoration(
-                                color: AppColors.emerald50,
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(color: AppColors.emerald500.withValues(alpha: 0.3)),
-                              ),
-                              child: const Text(
-                                'Terkunci',
-                                style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.emerald800),
-                              ),
-                            ),
                           ],
-                        ),
-                      )
-                    else
-                      KeyedSubtree(
-                        key: const ValueKey('academic_kelas_dropdown'),
-                        child: DropdownButtonFormField<int?>(
-                          key: ValueKey('acad_kelas_${safeKelasId ?? "all"}_${_kelasList.length}'),
-                          initialValue: safeKelasId,
-                          isExpanded: true,
-                          isDense: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Kelas / Rombel',
-                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                          ),
-                          items: [
-                            const DropdownMenuItem<int?>(
-                              value: null,
-                              child: Text('Semua Kelas', overflow: TextOverflow.ellipsis, maxLines: 1),
-                            ),
-                            ..._kelasList.map(
-                              (k) => DropdownMenuItem<int?>(
-                                value: (k['id'] as num?)?.toInt(),
-                                child: Text(
-                                  k['nama_kelas']?.toString() ?? 'Kelas #${k['id']}',
-                                  overflow: TextOverflow.ellipsis,
-                                  maxLines: 1,
-                                ),
-                              ),
-                            ),
-                          ],
-                          onChanged: (val) {
-                            setState(() => _selectedKelasId = val);
-                            _fetchGrades();
-                          },
                         ),
                       ),
+                      const SizedBox(height: 8),
+                    ] else ...[
+                      if (isSantri)
+                        Container(
+                          key: const ValueKey('academic_kelas_locked'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF1F5F9),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFCBD5E1)),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.school, size: 16, color: AppColors.emerald700),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  (_metadata['kelas_nama'] != null && _metadata['kelas_nama'] != 'Semua Kelas')
+                                      ? 'Kelas: ${_metadata['kelas_nama']}'
+                                      : (_grades.isNotEmpty && _grades[0]['kelas_nama'] != null
+                                          ? 'Kelas: ${_grades[0]['kelas_nama']}'
+                                          : 'Kelas Anda (Terkunci)'),
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold, color: AppColors.textMain),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppColors.emerald50,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: AppColors.emerald500.withValues(alpha: 0.3)),
+                                ),
+                                child: const Text(
+                                  'Terkunci',
+                                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: AppColors.emerald800),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        KeyedSubtree(
+                          key: const ValueKey('academic_kelas_dropdown'),
+                          child: DropdownButtonFormField<int?>(
+                            key: ValueKey('acad_kelas_${safeKelasId ?? "all"}_${_kelasList.length}'),
+                            initialValue: safeKelasId,
+                            isExpanded: true,
+                            isDense: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Kelas / Rombel',
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                            ),
+                            items: [
+                              const DropdownMenuItem<int?>(
+                                value: null,
+                                child: Text('Semua Kelas', overflow: TextOverflow.ellipsis, maxLines: 1),
+                              ),
+                              ..._kelasList.map(
+                                (k) => DropdownMenuItem<int?>(
+                                  value: (k['id'] as num?)?.toInt(),
+                                  child: Text(
+                                    k['nama_kelas']?.toString() ?? 'Kelas #${k['id']}',
+                                    overflow: TextOverflow.ellipsis,
+                                    maxLines: 1,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            onChanged: (val) {
+                              setState(() => _selectedKelasId = val);
+                              _fetchGrades();
+                            },
+                          ),
+                        ),
+                      const SizedBox(height: 8),
+                    ],
+
+                    // Nama Guru Dropdown
+                    KeyedSubtree(
+                      key: const ValueKey('academic_guru_dropdown'),
+                      child: DropdownButtonFormField<int?>(
+                        key: ValueKey('acad_guru_${safeGuruId ?? "all"}_${_guruList.length}'),
+                        initialValue: safeGuruId,
+                        isExpanded: true,
+                        isDense: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Nama Guru',
+                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                        ),
+                        items: [
+                          const DropdownMenuItem<int?>(
+                            value: null,
+                            child: Text('Semua Guru', overflow: TextOverflow.ellipsis, maxLines: 1),
+                          ),
+                          ..._guruList.map(
+                            (g) => DropdownMenuItem<int?>(
+                              value: (g['id'] as num?)?.toInt(),
+                              child: Text(
+                                (g['nama_lengkap'] ?? g['nama'] ?? 'Guru #${g['id']}').toString(),
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                              ),
+                            ),
+                          ),
+                        ],
+                        onChanged: (val) {
+                          setState(() => _selectedGuruId = val);
+                          _fetchGrades();
+                        },
+                      ),
+                    ),
                     const SizedBox(height: 8),
 
                     // Row: Semester & Tahun Ajaran
@@ -1390,14 +1493,14 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
                         initialValue: _selectedKategori,
                         isExpanded: true,
                         isDense: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Kategori Penilaian',
-                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                        decoration: InputDecoration(
+                          labelText: isWali ? 'Jenis Ujian' : 'Kategori Penilaian',
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
                         ),
                         items: [
-                          const DropdownMenuItem(
+                          DropdownMenuItem(
                             value: 'all',
-                            child: Text('Semua Kategori Nilai', overflow: TextOverflow.ellipsis, maxLines: 1),
+                            child: Text(isWali ? 'Semua Jenis Ujian' : 'Semua Kategori Nilai', overflow: TextOverflow.ellipsis, maxLines: 1),
                           ),
                           ..._kategoriOptions.map(
                             (kat) => DropdownMenuItem(
@@ -1424,7 +1527,7 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
                         textInputAction: TextInputAction.search,
                         onSubmitted: (_) => _fetchGrades(),
                         decoration: InputDecoration(
-                          hintText: 'Cari nama siswa, guru, atau mapel...',
+                          hintText: isWali ? 'Cari mapel atau guru...' : 'Cari nama siswa, guru, atau mapel...',
                           hintStyle: const TextStyle(fontSize: 12),
                           isDense: true,
                           contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
@@ -1478,7 +1581,9 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
                 border: Border.all(color: AppColors.emerald700.withValues(alpha: 0.25)),
               ),
               child: Text(
-                '${_metadata['kelas_nama'] ?? 'Semua Kelas'} • ${_metadata['semester_label'] ?? 'Semua Semester'} • ${_metadata['tahun_ajaran_label'] ?? 'Semua TA'} • ${_metadata['mata_pelajaran_nama'] ?? 'Semua Mapel'}',
+                isWali
+                    ? '${(_metadata['kelas_nama'] != null && _metadata['kelas_nama'] != 'Semua Kelas') ? '${_metadata['kelas_nama']} • ' : ''}${_metadata['semester_label'] ?? 'Semua Semester'} • ${_metadata['tahun_ajaran_label'] ?? 'Semua TA'} • ${_metadata['mata_pelajaran_nama'] ?? 'Semua Mapel'}'
+                    : '${_metadata['kelas_nama'] ?? 'Semua Kelas'} • ${_metadata['semester_label'] ?? 'Semua Semester'} • ${_metadata['tahun_ajaran_label'] ?? 'Semua TA'} • ${_metadata['mata_pelajaran_nama'] ?? 'Semua Mapel'}',
                 style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.emerald800),
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
@@ -1531,10 +1636,12 @@ class _AcademicGradesPageState extends State<AcademicGradesPage> {
                           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: AppColors.textMain),
                         ),
                         const SizedBox(height: 4),
-                        const Text(
-                          'Sesuaikan Parameter Laporan (Kelas, Semester, Tahun Ajaran, atau Mapel) untuk melihat data lain.',
+                        Text(
+                          isWali
+                              ? 'Sesuaikan Parameter Laporan (Semester, Tahun Ajaran, atau Mapel) untuk melihat data lain.'
+                              : 'Sesuaikan Parameter Laporan (Kelas, Semester, Tahun Ajaran, atau Mapel) untuk melihat data lain.',
                           textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 12, color: AppColors.textSec),
+                          style: const TextStyle(fontSize: 12, color: AppColors.textSec),
                         ),
                       ],
                     ),

@@ -599,11 +599,6 @@ class _JadwalPageState extends State<JadwalPage> {
                   mapelNama,
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.textMain),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '$hari | $rentang | $mapelNama | $ruangan | Pengajar: $guruNama',
-                  style: const TextStyle(fontSize: 11.5, color: AppColors.emerald800, fontWeight: FontWeight.w600),
-                ),
                 const SizedBox(height: 6),
                 Row(
                   children: [
@@ -710,11 +705,6 @@ class _JadwalPageState extends State<JadwalPage> {
                 Text(
                   item.mapelNama ?? 'Mata Pelajaran',
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppColors.textMain),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${item.hari} | ${item.rentangWaktu} | ${item.mapelNama ?? 'Mapel'} | ${item.ruangan ?? 'Ruangan'} | Pengajar: ${item.guruNama ?? 'Ustadz Pengampu'}',
-                  style: const TextStyle(fontSize: 11.5, color: AppColors.emerald800, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 6),
                 Row(

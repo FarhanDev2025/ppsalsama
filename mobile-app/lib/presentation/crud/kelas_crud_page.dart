@@ -134,9 +134,9 @@ class _KelasCrudPageState extends State<KelasCrudPage> with SingleTickerProvider
     final id = item?['id'];
     int? selectedJenjangId = item?['jenjang_id'];
     final namaC = TextEditingController(text: item?['nama_kelas'] ?? '');
-    final tingkatC = TextEditingController(text: item?['tingkat'] ?? 'VII');
-    final kapasitasC = TextEditingController(text: item?['kapasitas']?.toString() ?? '30');
-    final ruanganC = TextEditingController(text: item?['ruangan'] ?? 'Gedung A Ruang 101');
+    final tingkatC = TextEditingController(text: item?['tingkat'] ?? '');
+    final kapasitasC = TextEditingController(text: item?['kapasitas']?.toString() ?? '');
+    final ruanganC = TextEditingController(text: item?['ruangan'] ?? '');
 
     showModalBottomSheet(
       context: context,
@@ -144,7 +144,9 @@ class _KelasCrudPageState extends State<KelasCrudPage> with SingleTickerProvider
       backgroundColor: Colors.transparent,
       builder: (ctx) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: Container(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.of(ctx).size.height * 0.85),
+          child: Container(
           decoration: const BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -190,18 +192,27 @@ class _KelasCrudPageState extends State<KelasCrudPage> with SingleTickerProvider
                 const SizedBox(height: 12),
                 TextField(
                   controller: tingkatC,
-                  decoration: const InputDecoration(labelText: 'Tingkat Jenjang * (VII, VIII, IX, X, XI, XII)'),
+                  decoration: const InputDecoration(
+                    labelText: 'Tingkat Pendidikan',
+                    hintText: 'Contoh: Kelas X / VII / Semester 1',
+                  ),
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: kapasitasC,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Kapasitas Maksimal Santri'),
+                  decoration: const InputDecoration(
+                    labelText: 'Kapasitas Kursi Santri',
+                    hintText: 'Contoh: 30',
+                  ),
                 ),
                 const SizedBox(height: 12),
                 TextField(
                   controller: ruanganC,
-                  decoration: const InputDecoration(labelText: 'Lokasi Ruang Kelas / Gedung'),
+                  decoration: const InputDecoration(
+                    labelText: 'Alokasi Ruangan Gedung',
+                    hintText: 'Contoh: Gedung A Ruang 101',
+                  ),
                 ),
                 const SizedBox(height: 24),
                 SizedBox(
@@ -257,6 +268,7 @@ class _KelasCrudPageState extends State<KelasCrudPage> with SingleTickerProvider
               ],
             ),
           ),
+        ),
         ),
       ),
     );

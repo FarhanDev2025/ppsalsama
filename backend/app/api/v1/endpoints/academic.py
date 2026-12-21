@@ -16,6 +16,8 @@ from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload, selectinload
+from loguru import logger
 
 from app.api.v1.endpoints.dashboard import (
     _clean_optional_str,
@@ -79,6 +81,19 @@ def format_score_number(skor: float) -> str:
     return str(int(val)) if val == int(val) else f"{val:.1f}"
 
 
+def _clean_optional_id(val: Any) -> Optional[int]:
+    if val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    s = str(val).strip()
+    if s.lower() in ("", "null", "none", "undefined", "all", "semua"):
+        return None
+    if s.isdigit():
+        return int(s)
+    return None
+
+
 def normalize_academic_year_filter(raw_param: Optional[str]) -> Optional[str]:
     cleaned = _clean_optional_str(raw_param)
     if cleaned is None:
@@ -109,17 +124,20 @@ def normalize_kategori_filter(raw_param: Optional[str]) -> Optional[str]:
     mapping = {
         "mingguan": "Nilai Mingguan",
         "nilai mingguan": "Nilai Mingguan",
+        "ulangan harian": "Nilai Mingguan",
         "bulanan": "Nilai Bulanan",
         "nilai bulanan": "Nilai Bulanan",
         "tahunan": "Nilai Tahunan",
         "nilai tahunan": "Nilai Tahunan",
         "semester 1": "Nilai Ujian Semester 1",
         "nilai ujian semester 1": "Nilai Ujian Semester 1",
+        "uts": "Nilai Ujian Semester 1",
         "uts 1": "Nilai Ujian Semester 1",
         "uas 1": "Nilai Ujian Semester 1",
         "semester 2": "Nilai Ujian Semester 2",
         "nilai ujian semester 2": "Nilai Ujian Semester 2",
         "uts 2": "Nilai Ujian Semester 2",
+        "uas": "Nilai Ujian Semester 2",
         "uas 2": "Nilai Ujian Semester 2",
     }
     return mapping.get(low, cleaned)
@@ -184,9 +202,10 @@ async def _apply_nilai_rbac(
         return stmt.where(eff_kelas_col == s.kelas_id), False
 
     if role in ("wali", "wali_santri"):
-        wali_records = (await db.execute(select(Wali).where(Wali.user_id == user_id))).scalars().all()
+        wali_records = (await db.execute(select(Wali).where(or_(Wali.user_id == user_id, Wali.id == user_id)))).scalars().all()
         child_ids = [w.santri_id for w in wali_records if w.santri_id]
         if not child_ids:
+            logger.info(f"Wali user_id={user_id} belum memiliki relasi santri terdaftar -> empty grades result")
             return stmt, True
         return stmt.where(NilaiSantri.santri_id.in_(child_ids)), False
 
@@ -241,20 +260,25 @@ async def build_academic_grades_report(
     role: str,
     user_id: int,
     kelas: Optional[str] = None,
-    kelas_id: Optional[int] = None,
+    kelas_id: Optional[Any] = None,
     semester: Optional[str] = None,
     semester_type: Optional[str] = None,
     tahun_ajaran: Optional[str] = None,
     academic_year: Optional[str] = None,
     mata_pelajaran: Optional[str] = None,
-    mapel_id: Optional[int] = None,
-    mata_pelajaran_id: Optional[int] = None,
+    mapel_id: Optional[Any] = None,
+    mata_pelajaran_id: Optional[Any] = None,
     kategori_nilai: Optional[str] = None,
-    santri_id: Optional[int] = None,
-    guru_id: Optional[int] = None,
+    santri_id: Optional[Any] = None,
+    guru_id: Optional[Any] = None,
     search: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Query JOINed academic grades with filter params and construct unified report payload."""
+    clean_k_id = _clean_optional_id(kelas_id)
+    clean_m_id = _clean_optional_id(mapel_id) or _clean_optional_id(mata_pelajaran_id)
+    clean_s_id = _clean_optional_id(santri_id)
+    clean_g_id = _clean_optional_id(guru_id)
+
     # Otorisasi Ketat Khusus Role Santri:
     # Kunci filter kelas otomatis ke kelas santri (melihat nilai dirinya dan teman sekelasnya).
     # Abaikan parameter kelas yang dikirim dari frontend.
@@ -268,25 +292,21 @@ async def build_academic_grades_report(
         if s_auth and s_auth.kelas_id:
             santri_auth_kelas_id = s_auth.kelas_id
             kelas = str(s_auth.kelas_id)
-            kelas_id = s_auth.kelas_id
+            clean_k_id = s_auth.kelas_id
         else:
             santri_auth_kelas_id = -1
             kelas = "-1"
-            kelas_id = -1
+            clean_k_id = -1
         # Jangan kunci santri_id agar nilai teman satu kelas tetap dapat dilihat santri
-        santri_id = None
+        clean_s_id = None
 
     sem_filter_key = _normalize_semester_key(semester_type or semester)
     ay_filter = normalize_academic_year_filter(tahun_ajaran or academic_year)
     kat_filter = normalize_kategori_filter(kategori_nilai)
     search_q = (_clean_optional_str(search) or "").lower()
 
-    raw_kelas = _clean_optional_str(kelas) or (str(kelas_id) if kelas_id is not None else None)
-    raw_mapel = _clean_optional_str(mata_pelajaran)
-    if raw_mapel is None:
-        m_id_arg = mapel_id if mapel_id is not None else mata_pelajaran_id
-        if m_id_arg is not None:
-            raw_mapel = str(m_id_arg)
+    raw_kelas = _clean_optional_str(kelas) or (str(clean_k_id) if clean_k_id is not None else None)
+    raw_mapel = _clean_optional_str(mata_pelajaran) or (str(clean_m_id) if clean_m_id is not None else None)
 
     # Load filter option lists cleanly
     all_kelas = (await db.execute(select(Kelas).order_by(Kelas.nama_kelas.asc()))).scalars().all()
@@ -299,7 +319,37 @@ async def build_academic_grades_report(
     kelas_label = "Semua Kelas"
     resolved_kelas_id: Optional[int] = None
     resolved_kelas_text: Optional[str] = None
-    if raw_kelas is not None:
+    wali_child_kelas_id: Optional[int] = None
+    child_ids: List[int] = []
+
+    if role in ("wali", "wali_santri"):
+        raw_kelas = None
+        clean_k_id = None
+        clean_s_id = None
+        resolved_kelas_id = None
+        resolved_kelas_text = None
+        wali_records = (await db.execute(select(Wali).where(or_(Wali.user_id == user_id, Wali.id == user_id)))).scalars().all()
+        child_ids = [w.santri_id for w in wali_records if w.santri_id]
+        if child_ids:
+            q_santri = (
+                select(Santri.id, Santri.kelas_id, Kelas.nama_kelas)
+                .outerjoin(Kelas, Santri.kelas_id == Kelas.id)
+                .where(Santri.id.in_(child_ids))
+            )
+            s_rows = (await db.execute(q_santri)).all()
+            if s_rows:
+                kelas_names = [r[2] for r in s_rows if r[2]]
+                if kelas_names:
+                    kelas_label = ", ".join(dict.fromkeys(kelas_names))
+                else:
+                    kelas_label = "Kelas Ananda"
+                if s_rows[0][1]:
+                    wali_child_kelas_id = s_rows[0][1]
+            else:
+                kelas_label = "Kelas Ananda"
+        else:
+            kelas_label = "Kelas Ananda"
+    elif raw_kelas is not None:
         if raw_kelas.isdigit():
             resolved_kelas_id = int(raw_kelas)
             kelas_label = kelas_name_by_id.get(resolved_kelas_id, f"Kelas #{resolved_kelas_id}")
@@ -374,10 +424,22 @@ async def build_academic_grades_report(
                     NilaiSantri.kategori_nilai.ilike(f"%{kat_filter}%"),
                 )
             )
-        if santri_id is not None:
-            stmt = stmt.where(NilaiSantri.santri_id == santri_id)
-        if guru_id is not None:
-            stmt = stmt.where(NilaiSantri.guru_id == guru_id)
+        if clean_s_id is not None:
+            stmt = stmt.where(NilaiSantri.santri_id == clean_s_id)
+        if clean_g_id is not None:
+            subq_kelas = select(Jadwal.kelas_id).where(Jadwal.guru_id == clean_g_id)
+            subq_mapel = select(Jadwal.mata_pelajaran_id).where(Jadwal.guru_id == clean_g_id)
+            eff_kelas_col = func.coalesce(NilaiSantri.kelas_id, Santri.kelas_id)
+            stmt = stmt.where(
+                or_(
+                    NilaiSantri.guru_id == clean_g_id,
+                    and_(
+                        NilaiSantri.guru_id.is_(None),
+                        eff_kelas_col.in_(subq_kelas),
+                        NilaiSantri.mapel_id.in_(subq_mapel),
+                    ),
+                )
+            )
 
         joined_rows = (await db.execute(stmt)).all()
         by_km_guru, by_m_guru = await _load_jadwal_teacher_fallback(db)
@@ -421,8 +483,8 @@ async def build_academic_grades_report(
 
             if search_q:
                 haystack = " ".join([
-                    santri_nama,
-                    santri_nis,
+                    "" if role in ("wali", "wali_santri") else santri_nama,
+                    "" if role in ("wali", "wali_santri") else santri_nis,
                     kelas_nama,
                     guru_nama,
                     mapel_nama,
@@ -536,9 +598,13 @@ async def build_academic_grades_report(
         "data": formatted_items,
         "filters": {
             "kelas_options": (
-                [{"id": santri_auth_kelas_id, "nama_kelas": kelas_label}]
-                if role in ("santri", "santri_putra", "santri_putri") and santri_auth_kelas_id and santri_auth_kelas_id > 0
-                else [{"id": k.id, "nama_kelas": k.nama_kelas} for k in all_kelas]
+                [{"id": wali_child_kelas_id or 0, "nama_kelas": kelas_label}]
+                if role in ("wali", "wali_santri")
+                else (
+                    [{"id": santri_auth_kelas_id, "nama_kelas": kelas_label}]
+                    if role in ("santri", "santri_putra", "santri_putri") and santri_auth_kelas_id and santri_auth_kelas_id > 0
+                    else [{"id": k.id, "nama_kelas": k.nama_kelas} for k in all_kelas]
+                )
             ),
             "mata_pelajaran_options": [{"id": m.id, "kode": m.kode, "nama": m.nama} for m in all_mapel],
             "semester_options": [
@@ -554,17 +620,18 @@ async def build_academic_grades_report(
 @router.get("/grades/")
 async def get_academic_grades(
     kelas: Optional[str] = Query(None, description="ID kelas, nama kelas, atau 'all'"),
-    kelas_id: Optional[int] = Query(None, description="Alias ID kelas"),
+    kelas_id: Optional[str] = Query(None, description="Alias ID kelas"),
     semester: Optional[str] = Query(None, description="ganjil, genap, atau 'all'"),
     semester_type: Optional[str] = Query(None, description="Alias parameter semester"),
     tahun_ajaran: Optional[str] = Query(None, description="Format YYYY/YYYY (misal 2026/2027) atau 'all'"),
     academic_year: Optional[str] = Query(None, description="Alias parameter tahun_ajaran"),
     mata_pelajaran: Optional[str] = Query(None, description="ID mapel, nama/kode mapel, atau 'all'"),
-    mapel_id: Optional[int] = Query(None, description="Alias ID mata pelajaran"),
-    mata_pelajaran_id: Optional[int] = Query(None, description="Alias ID mata pelajaran"),
+    mapel_id: Optional[str] = Query(None, description="Alias ID mata pelajaran"),
+    mata_pelajaran_id: Optional[str] = Query(None, description="Alias ID mata pelajaran"),
     kategori_nilai: Optional[str] = Query(None, description="Filter kategori nilai"),
-    santri_id: Optional[int] = Query(None, description="Filter santri"),
-    guru_id: Optional[int] = Query(None, description="Filter guru"),
+    jenis_ujian: Optional[str] = Query(None, description="Alias jenis ujian / kategori nilai"),
+    santri_id: Optional[str] = Query(None, description="Filter santri"),
+    guru_id: Optional[str] = Query(None, description="Filter guru"),
     search: Optional[str] = Query(None, description="Pencarian nama santri, NIS, guru, atau mapel"),
     credentials: HTTPAuthorizationCredentials = Security(security_scheme),
     db: AsyncSession = Depends(get_db),
@@ -590,7 +657,7 @@ async def get_academic_grades(
         mata_pelajaran=mata_pelajaran,
         mapel_id=mapel_id,
         mata_pelajaran_id=mata_pelajaran_id,
-        kategori_nilai=kategori_nilai,
+        kategori_nilai=kategori_nilai or jenis_ujian,
         santri_id=santri_id,
         guru_id=guru_id,
         search=search,
@@ -601,17 +668,18 @@ async def get_academic_grades(
 @router.get("/grades/export/")
 async def export_academic_grades(
     kelas: Optional[str] = Query(None, description="ID kelas, nama kelas, atau 'all'"),
-    kelas_id: Optional[int] = Query(None, description="Alias ID kelas"),
+    kelas_id: Optional[str] = Query(None, description="Alias ID kelas"),
     semester: Optional[str] = Query(None, description="ganjil, genap, atau 'all'"),
     semester_type: Optional[str] = Query(None, description="Alias parameter semester"),
     tahun_ajaran: Optional[str] = Query(None, description="Format YYYY/YYYY atau 'all'"),
     academic_year: Optional[str] = Query(None, description="Alias parameter tahun_ajaran"),
     mata_pelajaran: Optional[str] = Query(None, description="ID mapel, nama/kode mapel, atau 'all'"),
-    mapel_id: Optional[int] = Query(None, description="Alias ID mata pelajaran"),
-    mata_pelajaran_id: Optional[int] = Query(None, description="Alias ID mata pelajaran"),
+    mapel_id: Optional[str] = Query(None, description="Alias ID mata pelajaran"),
+    mata_pelajaran_id: Optional[str] = Query(None, description="Alias ID mata pelajaran"),
     kategori_nilai: Optional[str] = Query(None, description="Filter kategori nilai"),
-    santri_id: Optional[int] = Query(None, description="Filter santri"),
-    guru_id: Optional[int] = Query(None, description="Filter guru"),
+    jenis_ujian: Optional[str] = Query(None, description="Alias jenis ujian / kategori nilai"),
+    santri_id: Optional[str] = Query(None, description="Filter santri"),
+    guru_id: Optional[str] = Query(None, description="Filter guru"),
     search: Optional[str] = Query(None, description="Pencarian nama santri, NIS, guru, atau mapel"),
     format: Optional[str] = Query("csv", description="Format ekspor: csv atau pdf"),
     credentials: HTTPAuthorizationCredentials = Security(security_scheme),
@@ -645,7 +713,7 @@ async def export_academic_grades(
         mata_pelajaran=mata_pelajaran,
         mapel_id=mapel_id,
         mata_pelajaran_id=mata_pelajaran_id,
-        kategori_nilai=kategori_nilai,
+        kategori_nilai=kategori_nilai or jenis_ujian,
         santri_id=santri_id,
         guru_id=guru_id,
         search=search,

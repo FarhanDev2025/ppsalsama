@@ -11,7 +11,6 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/hijri_date_helper.dart';
 import '../../ai_assistant/ai_assistant_page.dart';
 import '../../auth/login_page.dart';
-import '../../guru/jadwal_page.dart';
 import '../../laporan/laporan_page.dart';
 import '../../notifikasi/notifikasi_page.dart';
 import '../../perizinan/perizinan_page.dart';
@@ -414,7 +413,7 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
           ),
           const SizedBox(height: 12),
 
-          // ── 8 Grid Menu Sesuai Aturan Spesifik Sistem Absensi Pesantren (Tanpa SPP / Kamar) ──
+          // ── 4 Grid Menu Rapi Wali Santri ──
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: GridView(
@@ -427,27 +426,17 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
                 crossAxisSpacing: 8,
               ),
               children: [
-                // 1. Data Teman Sekelas & Dewan Guru
+                // 1. Data Teman Sekelas
                 _buildGridMenuItem(
                   icon: Icons.people_alt_outlined,
-                  label: 'Teman Sekelas\n& Guru',
+                  label: 'Teman\nSekelas',
                   onTap: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(builder: (_) => const TemanGuruPage()),
                     );
                   },
                 ),
-                // 2. Data Dewan Guru & Mapel
-                _buildGridMenuItem(
-                  icon: Icons.school_outlined,
-                  label: 'Daftar Dewan\nGuru',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const TemanGuruPage(initialTabIndex: 1)),
-                    );
-                  },
-                ),
-                // 3. Rekap & Laporan Anak
+                // 2. Rekap & Laporan Anak
                 _buildGridMenuItem(
                   icon: Icons.description_outlined,
                   label: 'Laporan Presensi\nAnak',
@@ -457,7 +446,7 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
                     );
                   },
                 ),
-                // 4. Rekapan Nilai & Ujian Ananda
+                // 3. Rekapan Nilai & Ujian Ananda
                 _buildGridMenuItem(
                   icon: Icons.menu_book_outlined,
                   label: 'Rekapan Nilai\n& Ujian Ananda',
@@ -467,37 +456,7 @@ class _WaliBerandaViewState extends State<WaliBerandaView> {
                     );
                   },
                 ),
-                // 5. Surat Izin Keluar
-                _buildGridMenuItem(
-                  icon: Icons.mark_chat_read_outlined,
-                  label: 'Izin Jemput\n/ Pulang',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const PerizinanPage(showBackButton: true)),
-                    );
-                  },
-                ),
-                // 6. Perizinan & Sakit
-                _buildGridMenuItem(
-                  icon: Icons.assignment_outlined,
-                  label: 'Pengajuan\nIzin Sakit',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const PerizinanPage(showBackButton: true)),
-                    );
-                  },
-                ),
-                // 7. Jadwal KBM Kelas
-                _buildGridMenuItem(
-                  icon: Icons.calendar_month_outlined,
-                  label: 'Jadwal KBM\nAnak',
-                  onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const JadwalPage(showBackButton: true)),
-                    );
-                  },
-                ),
-                // 8. Asisten AI
+                // 4. Asisten AI
                 _buildGridMenuItem(
                   icon: Icons.auto_awesome,
                   label: 'Asisten AI\nWali Santri',

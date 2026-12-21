@@ -49,55 +49,59 @@ export const WaliDashboardHome: React.FC<{ onNavigate: (tab: string) => void }> 
   const [nilaiStats, setNilaiStats] = useState({ rataRata: 0, totalNilai: 0 });
 
   useEffect(() => {
-    // Ambil santri binaan wali murni dari API
-    api.get<any>('/santri/')
+    // Ambil santri binaan wali murni dari endpoint resmi /wali/my-children
+    api.get<any>('/wali/my-children')
       .then((res) => {
-        const raw = res?.items || res?.data || (Array.isArray(res) ? res : []);
+        const raw = res?.data || (Array.isArray(res) ? res : []);
         if (Array.isArray(raw) && raw.length > 0) {
           const first = raw[0];
+          const childId = first.santri_id || first.id;
           setActiveChild({
+            id: childId,
             nama: first.nama_lengkap || first.nama || 'Santri Binaan',
-            nis: first.nis || '-',
-            kelas: first.kelas?.nama_kelas || first.kelas_nama || 'Kelas Pondok',
-            statusHariIni: 'Terdaftar Aktif',
+            nis: first.nis || first.nisn || '-',
+            kelas: first.kelas_nama || first.kelas?.nama_kelas || 'Kelas Pondok',
+            statusHariIni: first.status_hari_ini === 'hadir' ? 'Tercatat Hadir' : 'Terdaftar Aktif',
           });
-        }
-      })
-      .catch(() => {});
 
-    // Ambil riwayat presensi santri murni KBM dari API
-    api.get<any>('/presensi-santri/')
-      .then((res) => {
-        const raw = res?.items || res?.data || (Array.isArray(res) ? res : []);
-        if (Array.isArray(raw) && raw.length > 0) {
-          const logs = raw.slice(0, 5).map((item: any, idx: number) => ({
-            id: item.id || idx,
-            waktu: item.waktu_masuk ? new Date(item.waktu_masuk).toLocaleTimeString('id-ID') : (item.created_at?.split('T')[1]?.substring(0, 5) || '-'),
-            tanggal: item.tanggal || '-',
-            kegiatan: 'Presensi KBM',
-            kamera: item.lokasi_kamera || item.kamera?.lokasi || 'CCTV Gerbang Sekolah',
-            similarity: item.similarity_score ? `${(item.similarity_score * 100).toFixed(1)}%` : '95.0%',
-            status: item.status || 'hadir',
-          }));
-          setRecentCctvLogs(logs);
-          setStats({ hadirKbm: raw.length, persenBulanan: 100 });
-        } else {
-          setRecentCctvLogs([]);
-          setStats({ hadirKbm: 0, persenBulanan: 0 });
-        }
-      })
-      .catch(() => {
-        setRecentCctvLogs([]);
-        setStats({ hadirKbm: 0, persenBulanan: 0 });
-      });
+          // Ambil riwayat presensi santri spesifik anak ini
+          const presensiUrl = childId ? `/presensi-santri/?santri_id=${childId}` : '/presensi-santri/';
+          api.get<any>(presensiUrl)
+            .then((presRes) => {
+              const presRaw = presRes?.items || presRes?.data || (Array.isArray(presRes) ? presRes : []);
+              if (Array.isArray(presRaw) && presRaw.length > 0) {
+                const logs = presRaw.slice(0, 5).map((item: any, idx: number) => ({
+                  id: item.id || idx,
+                  waktu: item.waktu_masuk ? new Date(item.waktu_masuk).toLocaleTimeString('id-ID') : (item.created_at?.split('T')[1]?.substring(0, 5) || '-'),
+                  tanggal: item.tanggal || '-',
+                  kegiatan: 'Presensi KBM',
+                  kamera: item.lokasi_kamera || item.kamera?.lokasi || 'CCTV Gerbang Sekolah',
+                  similarity: item.similarity_score ? `${(item.similarity_score * 100).toFixed(1)}%` : '95.0%',
+                  status: item.status || 'hadir',
+                }));
+                setRecentCctvLogs(logs);
+                setStats({ hadirKbm: presRaw.length, persenBulanan: 100 });
+              } else {
+                setRecentCctvLogs([]);
+                setStats({ hadirKbm: 0, persenBulanan: 0 });
+              }
+            })
+            .catch(() => {
+              setRecentCctvLogs([]);
+              setStats({ hadirKbm: 0, persenBulanan: 0 });
+            });
 
-    // Ambil rekapan nilai ananda
-    api.get<any>('/nilai/')
-      .then((res) => {
-        if (res && res.data) {
-          const list = res.data;
-          const avg = res.summary?.rata_rata || 0;
-          setNilaiStats({ rataRata: avg, totalNilai: list.length });
+          // Ambil rekapan nilai ananda spesifik
+          const nilaiUrl = childId ? `/nilai/?santri_id=${childId}` : '/nilai/';
+          api.get<any>(nilaiUrl)
+            .then((nRes) => {
+              if (nRes && nRes.data) {
+                const list = nRes.data;
+                const avg = nRes.summary?.rata_rata || 0;
+                setNilaiStats({ rataRata: avg, totalNilai: list.length });
+              }
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
@@ -374,7 +378,7 @@ export const WaliDashboardHome: React.FC<{ onNavigate: (tab: string) => void }> 
               className="btn btn-sm btn-outline-primary"
               style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
             >
-              Ajukan Izin / Sakit
+              Surat Izin & Jemput
             </button>
             <button
               onClick={() => onNavigate('prestasi')}

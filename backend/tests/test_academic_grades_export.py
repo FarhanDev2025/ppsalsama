@@ -365,6 +365,21 @@ async def run_tests() -> None:
             assert len(w_get.json()["data"]) == 2
             assert all(item["santri_id"] == s1.id for item in w_get.json()["data"])
 
+            # Wali with role 'wali_santri' and missing/null kelas_id
+            wali_santri_token = create_access_token({"sub": str(u_wali1.id), "role": "wali_santri", "username": u_wali1.username})
+            ws_get = await client.get("/api/v1/academic/grades?kelas_id=&kelas=", headers={"Authorization": f"Bearer {wali_santri_token}"})
+            assert ws_get.status_code == 200, f"Expected 200, got {ws_get.status_code}: {ws_get.text}"
+            ws_body = ws_get.json()
+            assert ws_body["success"] is True
+            assert len(ws_body["data"]) == 2
+            assert ws_body["metadata"]["kelas_nama"] == k1.nama_kelas
+            assert all(item["santri_id"] == s1.id for item in ws_body["data"])
+
+            # Wali accessing /api/v1/nilai/ endpoint without kelas_id
+            ws_nilai = await client.get("/api/v1/nilai/", headers={"Authorization": f"Bearer {wali_santri_token}"})
+            assert ws_nilai.status_code == 200, f"Expected 200, got {ws_nilai.status_code}: {ws_nilai.text}"
+            assert len(ws_nilai.json()["data"]) == 2
+
             g1_get = await client.get("/api/v1/academic/grades", headers={"Authorization": f"Bearer {guru1_token}"})
             assert g1_get.status_code == 200
             assert len(g1_get.json()["data"]) == 1

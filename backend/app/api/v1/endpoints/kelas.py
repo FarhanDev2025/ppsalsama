@@ -11,7 +11,7 @@ from loguru import logger
 
 from app.core.database import get_db
 from app.core.security import allow_admin, allow_admin_guru, allow_all
-from app.models.models import Kelas, Santri, JenjangPendidikan, AuditLog
+from app.models.models import Kelas, Santri, JenjangPendidikan, AuditLog, Guru, Jadwal
 from app.schemas.schemas import (
     KelasCreateRequest, KelasUpdateRequest, KelasResponse, SantriResponse, BaseResponse,
 )
@@ -34,7 +34,30 @@ async def list_kelas(
     List data kelas dengan filter dan penghitungan jumlah santri terdaftar.
     Dapat diakses oleh: Seluruh pengguna terautentikasi (Admin, Guru, Wali, Santri).
     """
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
     query = select(Kelas).options(joinedload(Kelas.jenjang))
+
+    if role in ("guru", "dewan_guru"):
+        guru = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
+        if not guru:
+            return {
+                "success": True,
+                "data": [],
+                "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0},
+            }
+        guru_kelas_ids = (
+            await db.execute(
+                select(Jadwal.kelas_id).where(Jadwal.guru_id == guru.id, Jadwal.is_active == True).distinct()
+            )
+        ).scalars().all()
+        if not guru_kelas_ids:
+            return {
+                "success": True,
+                "data": [],
+                "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0},
+            }
+        query = query.where(Kelas.id.in_(guru_kelas_ids))
 
     if search:
         search_term = f"%{search}%"

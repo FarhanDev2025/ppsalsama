@@ -2,7 +2,7 @@
 Pesantren AI System - Kamera CCTV Endpoints
 Configuration, stream management, and non-blocking connectivity testing for CCTV/IP cameras.
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 import asyncio
 import os
@@ -11,19 +11,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
+from sqlalchemy.orm import joinedload
 from pydantic import BaseModel, Field
 from loguru import logger
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import allow_admin, allow_admin_guru, allow_all
-from app.services.schedule_validator import get_active_schedules_snapshot
+from app.core.security import allow_admin, allow_admin_guru, allow_all, decode_token
+from app.services.schedule_validator import get_active_schedules_snapshot, get_wib_now
 
 
 class CvLabModeRequest(BaseModel):
     mode: str = Field(..., description="Mode CV Lab: lab_active atau monitoring")
 from app.models.models import (
-    KameraCCTV, StatusKamera,
+    KameraCCTV, StatusKamera, Guru, Jadwal,
     AuditLog, Notifikasi, NotifikasiTipe, User, Role, UserStatus,
 )
 from app.schemas.schemas import (
@@ -32,6 +33,109 @@ from app.schemas.schemas import (
 )
 
 router = APIRouter()
+
+
+_HARI_BY_WEEKDAY = ["senin", "selasa", "rabu", "kamis", "jumat", "sabtu", "minggu"]
+
+
+def _normalize_room_text(val: Optional[str]) -> str:
+    return " ".join((val or "").strip().lower().split())
+
+
+def _camera_matches_schedule(kamera: KameraCCTV, jadwal: Jadwal) -> bool:
+    """Cocokkan kamera dengan jadwal/kelas via config_json atau kesamaan nama ruangan/lokasi."""
+    cfg = kamera.config_json if isinstance(kamera.config_json, dict) else {}
+    cfg_kelas_id = cfg.get("kelas_id")
+    if cfg_kelas_id is not None and int(cfg_kelas_id) == jadwal.kelas_id:
+        return True
+    cfg_kelas_ids = cfg.get("kelas_ids") or []
+    if isinstance(cfg_kelas_ids, list) and jadwal.kelas_id in [int(x) for x in cfg_kelas_ids if str(x).isdigit()]:
+        return True
+
+    cam_loc = _normalize_room_text(kamera.lokasi)
+    cam_name = _normalize_room_text(kamera.nama)
+    candidates = [
+        _normalize_room_text(jadwal.ruangan),
+        _normalize_room_text(jadwal.kelas.ruangan if jadwal.kelas else None),
+        _normalize_room_text(jadwal.kelas.nama_kelas if jadwal.kelas else None),
+    ]
+    for cand in candidates:
+        if len(cand) >= 3:
+            if (cam_loc and (cand in cam_loc or cam_loc in cand)) or (cam_name and (cand in cam_name or cam_name in cand)):
+                return True
+    return False
+
+
+async def resolve_guru_allowed_cameras(db: AsyncSession, user_id: int) -> dict[int, str]:
+    """
+    Kembalikan mapping {kamera_id: access_reason} yang diizinkan untuk akun Guru:
+    1. 'Sedang Mengajar': jadwal aktif hari ini pada rentang jam_mulai..jam_selesai (+-15 menit).
+    2. 'Kelas Binaan': kamera memiliki penugasan wali_guru_id / guru_ids pada config_json.
+    """
+    guru = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
+    if not guru:
+        return {}
+
+    cams = (await db.execute(select(KameraCCTV).where(KameraCCTV.is_active == True))).scalars().all()
+    jadwals = (
+        await db.execute(
+            select(Jadwal)
+            .options(joinedload(Jadwal.kelas))
+            .where(Jadwal.guru_id == guru.id, Jadwal.is_active == True)
+        )
+    ).scalars().all()
+
+    now_wib = get_wib_now()
+    today_hari = _HARI_BY_WEEKDAY[now_wib.weekday()]
+    today_date = now_wib.date()
+    tolerance = timedelta(minutes=15)
+
+    active_jadwals = []
+    for j in jadwals:
+        j_hari = j.hari.value if hasattr(j.hari, "value") else str(j.hari).lower()
+        if j_hari != today_hari or not j.jam_mulai or not j.jam_selesai:
+            continue
+        start_dt = datetime.combine(today_date, j.jam_mulai) - tolerance
+        end_dt = datetime.combine(today_date, j.jam_selesai) + tolerance
+        if start_dt <= now_wib.replace(tzinfo=None) <= end_dt:
+            active_jadwals.append(j)
+
+    allowed: dict[int, str] = {}
+    for cam in cams:
+        if any(_camera_matches_schedule(cam, j) for j in active_jadwals):
+            allowed[cam.id] = "Sedang Mengajar"
+            continue
+        cfg = cam.config_json if isinstance(cam.config_json, dict) else {}
+        wali_guru_id = cfg.get("wali_guru_id")
+        guru_ids = cfg.get("guru_ids") or []
+        if (wali_guru_id is not None and int(wali_guru_id) == guru.id) or (
+            isinstance(guru_ids, list) and guru.id in [int(x) for x in guru_ids if str(x).isdigit()]
+        ):
+            allowed[cam.id] = "Kelas Binaan"
+    return allowed
+
+
+def _extract_stream_payload(request: Request, token: Optional[str] = None) -> dict:
+    """Validasi JWT dari header Authorization atau query ?token=... untuk endpoint MJPEG stream."""
+    auth_header = request.headers.get("authorization") or ""
+    raw_token = None
+    if auth_header.lower().startswith("bearer "):
+        raw_token = auth_header.split(" ", 1)[1].strip()
+    elif token:
+        raw_token = token.strip()
+    if not raw_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token autentikasi diperlukan untuk mengakses stream kamera.",
+        )
+    payload = decode_token(raw_token)
+    role = (payload.get("role") or "").lower()
+    if role not in ("admin", "guru", "dewan_guru"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Akses stream kamera hanya untuk Admin atau Guru.",
+        )
+    return payload
 
 
 def is_cv_lab_camera(stream_url: Optional[str]) -> bool:
@@ -140,9 +244,26 @@ async def list_kamera(
 ):
     """
     Daftar konfigurasi kamera CCTV / IP Camera.
-    Dapat diakses oleh: Admin dan Guru (untuk pantauan presensi santri).
+    - Admin: melihat seluruh kamera.
+    - Guru: hanya melihat kamera yang sedang dipakai mengajar atau kelas binaan.
     """
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
+    allowed_map: Optional[dict[int, str]] = None
+
     query = select(KameraCCTV)
+
+    if role in ("guru", "dewan_guru"):
+        allowed_map = await resolve_guru_allowed_cameras(db, user_id)
+        if not allowed_map:
+            return {
+                "success": True,
+                "data": [],
+                "message": "Saat ini tidak ada jadwal mengajar aktif atau kelas binaan dengan kamera yang tersedia.",
+                "cv_lab_live": None,
+                "pagination": {"total": 0, "page": page, "per_page": per_page, "pages": 0},
+            }
+        query = query.where(KameraCCTV.id.in_(list(allowed_map.keys())))
 
     if search:
         search_term = f"%{search}%"
@@ -185,6 +306,8 @@ async def list_kamera(
                 item_resp["fps"] = int(round(float(cv_status["preview_fps"])))
             if cv_status.get("running"):
                 item_resp["last_error"] = None
+        if allowed_map is not None:
+            item_resp["access_reason"] = allowed_map.get(k.id, "Kelas Binaan")
         serialized.append(item_resp)
 
     return {
@@ -415,11 +538,30 @@ async def set_cv_lab_mode(
 
 @router.get("/live-status", response_model=dict)
 async def get_all_kamera_live_status(
-    payload: dict = Depends(allow_all),
+    payload: dict = Depends(allow_admin_guru),
     db: AsyncSession = Depends(get_db),
 ):
-    """Status ringkas seluruh kamera termasuk status live aktual CV Lab (port 8765)."""
-    cams = (await db.execute(select(KameraCCTV).where(KameraCCTV.is_active == True).order_by(KameraCCTV.id.asc()))).scalars().all()
+    """Status ringkas kamera termasuk status live aktual CV Lab (terfilter RBAC untuk Guru)."""
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
+    allowed_map: Optional[dict[int, str]] = None
+    cam_stmt = select(KameraCCTV).where(KameraCCTV.is_active == True).order_by(KameraCCTV.id.asc())
+
+    if role in ("guru", "dewan_guru"):
+        allowed_map = await resolve_guru_allowed_cameras(db, user_id)
+        if not allowed_map:
+            return {
+                "success": True,
+                "total_kamera": 0,
+                "kamera_aktif": 0,
+                "cv_lab": None,
+                "schedule_status": {"strict_schedule_attendance": True, "active_schedules_count": 0, "active_schedules": []},
+                "cameras": [],
+                "message": "Saat ini tidak ada jadwal mengajar aktif atau kelas binaan dengan kamera yang tersedia.",
+            }
+        cam_stmt = cam_stmt.where(KameraCCTV.id.in_(list(allowed_map.keys())))
+
+    cams = (await db.execute(cam_stmt)).scalars().all()
     has_cv_lab = any(is_cv_lab_camera(k.stream_url) for k in cams)
     cv_status = await probe_cv_lab_live_status() if has_cv_lab else None
 
@@ -441,9 +583,16 @@ async def get_all_kamera_live_status(
             "online": is_online,
             "fps": fps_val,
             "is_cv_lab": is_cv_lab_camera(k.stream_url),
+            "access_reason": allowed_map.get(k.id) if allowed_map is not None else "Admin",
         })
 
     schedule_status = await get_active_schedules_snapshot(db)
+    if role in ("guru", "dewan_guru"):
+        guru = (await db.execute(select(Guru).where(Guru.user_id == user_id))).scalar_one_or_none()
+        if guru and isinstance(schedule_status, dict):
+            filtered_sched = [s for s in schedule_status.get("active_schedules", []) if s.get("guru_nama") == guru.nama_lengkap]
+            schedule_status["active_schedules"] = filtered_sched
+            schedule_status["active_schedules_count"] = len(filtered_sched)
 
     return {
         "success": True,
@@ -460,18 +609,37 @@ async def get_default_kamera_live_feed(
     request: Request,
     skip_frames: int = Query(2, ge=1, le=10, description="Parameter kompatibilitas UI (inferensi dikelola oleh CV Lab)"),
     conf: float = Query(0.50, ge=0.10, le=0.95, description="Parameter kompatibilitas UI (threshold dikelola oleh CV Lab)"),
+    token: Optional[str] = Query(None, description="JWT token untuk tag <img> MJPEG"),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Streaming MJPEG default yang diproxy dari CV Lab (port 8765) tanpa bentrok webcam index 0.
+    Streaming MJPEG default yang diproxy dari CV Lab (port 8765) dengan proteksi RBAC Admin/Guru.
     """
-    result = await db.execute(
-        select(KameraCCTV).where(KameraCCTV.is_active == True).order_by(KameraCCTV.id.asc())
-    )
-    kamera = result.scalars().first()
-    if not kamera:
-        result = await db.execute(select(KameraCCTV).order_by(KameraCCTV.id.asc()))
+    payload = _extract_stream_payload(request, token)
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
+
+    if role in ("guru", "dewan_guru"):
+        allowed_map = await resolve_guru_allowed_cameras(db, user_id)
+        if not allowed_map:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Saat ini tidak ada jadwal mengajar aktif atau kelas binaan dengan kamera yang tersedia.",
+            )
+        result = await db.execute(
+            select(KameraCCTV)
+            .where(KameraCCTV.is_active == True, KameraCCTV.id.in_(list(allowed_map.keys())))
+            .order_by(KameraCCTV.id.asc())
+        )
         kamera = result.scalars().first()
+    else:
+        result = await db.execute(
+            select(KameraCCTV).where(KameraCCTV.is_active == True).order_by(KameraCCTV.id.asc())
+        )
+        kamera = result.scalars().first()
+        if not kamera:
+            result = await db.execute(select(KameraCCTV).order_by(KameraCCTV.id.asc()))
+            kamera = result.scalars().first()
 
     cam_label = kamera.nama if kamera else "Default CCTV / Webcam"
     return await _proxy_cv_lab_mjpeg_response(request, cam_label)
@@ -484,9 +652,15 @@ async def get_kamera(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Dapatkan detail konfigurasi kamera CCTV berdasarkan ID.
-    Dapat diakses oleh: Admin dan Guru.
+    Dapatkan detail konfigurasi kamera CCTV berdasarkan ID (terproteksi RBAC untuk Guru).
     """
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
+    if role in ("guru", "dewan_guru"):
+        allowed_map = await resolve_guru_allowed_cameras(db, user_id)
+        if kamera_id not in allowed_map:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke kamera kelas lain.")
+
     result = await db.execute(select(KameraCCTV).where(KameraCCTV.id == kamera_id))
     kamera = result.scalar_one_or_none()
     if not kamera:
@@ -665,11 +839,20 @@ async def get_kamera_live_feed(
     request: Request,
     skip_frames: int = Query(2, ge=1, le=10, description="Parameter kompatibilitas UI (inferensi dikelola oleh CV Lab)"),
     conf: float = Query(0.50, ge=0.10, le=0.95, description="Parameter kompatibilitas UI (threshold dikelola oleh CV Lab)"),
+    token: Optional[str] = Query(None, description="JWT token untuk tag <img> MJPEG"),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Streaming MJPEG proxy dari CV Lab (port 8765) untuk kamera terdaftar.
+    Streaming MJPEG proxy dari CV Lab (port 8765) untuk kamera terdaftar dengan proteksi RBAC.
     """
+    payload = _extract_stream_payload(request, token)
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
+    if role in ("guru", "dewan_guru"):
+        allowed_map = await resolve_guru_allowed_cameras(db, user_id)
+        if kamera_id not in allowed_map:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke stream kamera kelas lain.")
+
     result = await db.execute(select(KameraCCTV).where(KameraCCTV.id == kamera_id))
     kamera = result.scalar_one_or_none()
     if not kamera:
@@ -685,9 +868,14 @@ async def get_kamera_status(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Dapatkan status terkini (termasuk probe live CV Lab 8765) kamera CCTV.
-    Dapat diakses oleh: Admin dan Guru.
+    Dapatkan status terkini (termasuk probe live CV Lab 8765) kamera CCTV (terproteksi RBAC untuk Guru).
     """
+    role = (payload.get("role") or "").lower()
+    user_id = int(payload["sub"])
+    if role in ("guru", "dewan_guru"):
+        allowed_map = await resolve_guru_allowed_cameras(db, user_id)
+        if kamera_id not in allowed_map:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Anda tidak memiliki akses ke status kamera kelas lain.")
     result = await db.execute(select(KameraCCTV).where(KameraCCTV.id == kamera_id))
     kamera = result.scalar_one_or_none()
     if not kamera:

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../data/models/user_model.dart';
 import '../../data/repositories/auth_repository.dart';
 import '../network/dio_client.dart';
+import 'presensi_provider.dart';
 
 enum AuthStatus {
   initial,
@@ -248,6 +249,7 @@ class AuthProvider with ChangeNotifier {
 
   // ── Logout Manual
   Future<void> logout() async {
+    PresensiProvider.stopGlobalNotificationPolling();
     _setLoading(true);
     await _repo.logout();
     _currentUser = null;
@@ -258,6 +260,7 @@ class AuthProvider with ChangeNotifier {
 
   // ── Auto-Logout Paksa saat HTTP 401 Unauthorized (Token Kedaluwarsa / Tidak Valid)
   Future<void> handleSessionExpired() async {
+    PresensiProvider.stopGlobalNotificationPolling();
     _currentUser = null;
     _status = AuthStatus.unauthenticated;
     _isLoading = false;

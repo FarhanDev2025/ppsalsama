@@ -8,8 +8,11 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
+import '../../core/constants/app_constants.dart';
 import '../../core/network/dio_client.dart';
+import '../../core/providers/auth_provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../widgets/common/pesantren_app_bar.dart';
 
@@ -113,9 +116,18 @@ class _LaporanPageState extends State<LaporanPage> {
   }
 
   Map<String, dynamic> _buildFilterQueryParams() {
+    bool isWali = false;
+    try {
+      final authUser = context.read<AuthProvider>().currentUser;
+      final currentRole = AppConstants.normalizeRole(authUser?.role);
+      isWali = currentRole == AppConstants.roleWaliSantri;
+    } catch (_) {}
+
+    final effRole = isWali ? 'santri' : _selectedRole;
+
     final map = <String, dynamic>{
       'period': _selectedPeriod,
-      'role': _selectedRole,
+      'role': effRole,
     };
 
     if (_selectedPeriod == 'harian' || _selectedPeriod == 'mingguan') {
@@ -128,7 +140,7 @@ class _LaporanPageState extends State<LaporanPage> {
       map['year'] = _selectedYear;
     }
 
-    if (_selectedRole == 'santri' && _selectedKelasId != null) {
+    if (!isWali && effRole == 'santri' && _selectedKelasId != null) {
       map['kelas_id'] = _selectedKelasId;
     }
 
@@ -593,6 +605,17 @@ class _LaporanPageState extends State<LaporanPage> {
 
   @override
   Widget build(BuildContext context) {
+    bool isWali = false;
+    try {
+      final authUser = context.watch<AuthProvider>().currentUser;
+      final currentRole = AppConstants.normalizeRole(authUser?.role);
+      isWali = currentRole == AppConstants.roleWaliSantri;
+    } catch (_) {}
+
+    if (isWali && _selectedRole != 'santri') {
+      _selectedRole = 'santri';
+    }
+
     final summary = (_reportResponse?['summary'] is Map)
         ? Map<String, dynamic>.from(_reportResponse!['summary'] as Map)
         : <String, dynamic>{};
@@ -856,58 +879,80 @@ class _LaporanPageState extends State<LaporanPage> {
 
                     const SizedBox(height: 10),
 
-                    // Role Selector (Santri / Guru)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: ChoiceChip(
-                            key: const ValueKey('laporan_role_santri'),
-                            label: const SizedBox(
-                              width: double.infinity,
-                              child: Center(
-                                child: Text('Presensi Santri', maxLines: 1, overflow: TextOverflow.ellipsis),
+                    // Role Selector (Santri / Guru) - Disembunyikan untuk Wali
+                    if (!isWali)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ChoiceChip(
+                              key: const ValueKey('laporan_role_santri'),
+                              label: const SizedBox(
+                                width: double.infinity,
+                                child: Center(
+                                  child: Text('Presensi Santri', maxLines: 1, overflow: TextOverflow.ellipsis),
+                                ),
                               ),
-                            ),
-                            selected: _selectedRole == 'santri',
-                            selectedColor: AppColors.emerald50,
-                            labelStyle: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: _selectedRole == 'santri' ? AppColors.emerald800 : AppColors.textSec,
-                            ),
-                            onSelected: (_) {
-                              setState(() => _selectedRole = 'santri');
-                              _fetchLaporan();
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: ChoiceChip(
-                            key: const ValueKey('laporan_role_guru'),
-                            label: const SizedBox(
-                              width: double.infinity,
-                              child: Center(
-                                child: Text('Presensi Guru', maxLines: 1, overflow: TextOverflow.ellipsis),
+                              selected: _selectedRole == 'santri',
+                              selectedColor: AppColors.emerald50,
+                              labelStyle: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: _selectedRole == 'santri' ? AppColors.emerald800 : AppColors.textSec,
                               ),
+                              onSelected: (_) {
+                                setState(() => _selectedRole = 'santri');
+                                _fetchLaporan();
+                              },
                             ),
-                            selected: _selectedRole == 'guru',
-                            selectedColor: AppColors.emerald50,
-                            labelStyle: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: _selectedRole == 'guru' ? AppColors.emerald800 : AppColors.textSec,
-                            ),
-                            onSelected: (_) {
-                              setState(() => _selectedRole = 'guru');
-                              _fetchLaporan();
-                            },
                           ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ChoiceChip(
+                              key: const ValueKey('laporan_role_guru'),
+                              label: const SizedBox(
+                                width: double.infinity,
+                                child: Center(
+                                  child: Text('Presensi Guru', maxLines: 1, overflow: TextOverflow.ellipsis),
+                                ),
+                              ),
+                              selected: _selectedRole == 'guru',
+                              selectedColor: AppColors.emerald50,
+                              labelStyle: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: _selectedRole == 'guru' ? AppColors.emerald800 : AppColors.textSec,
+                              ),
+                              onSelected: (_) {
+                                setState(() => _selectedRole = 'guru');
+                                _fetchLaporan();
+                              },
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: AppColors.emerald50,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: AppColors.emerald500.withValues(alpha: 0.25)),
                         ),
-                      ],
-                    ),
+                        child: const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.person_pin, size: 16, color: AppColors.emerald800),
+                            SizedBox(width: 8),
+                            Text(
+                              'Rekapan Presensi Ananda',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.emerald900),
+                            ),
+                          ],
+                        ),
+                      ),
 
-                    if (_selectedRole == 'santri') ...[
+                    if (!isWali && _selectedRole == 'santri') ...[
                       const SizedBox(height: 8),
                       DropdownButtonFormField<int?>(
                         key: const ValueKey('laporan_kelas_dropdown'),

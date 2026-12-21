@@ -744,20 +744,40 @@ class _PerizinanPageState extends State<PerizinanPage> with SingleTickerProvider
     return Scaffold(
       backgroundColor: AppColors.bgApp,
       floatingActionButton: null,
-      appBar: PesantrenAppBar(
-        showBackButton: widget.showBackButton ?? Navigator.of(context).canPop(),
-        onBack: widget.onBack ?? () {
-          if (Navigator.canPop(context)) {
-            Navigator.pop(context);
-          } else {
-            Navigator.of(context).pushReplacementNamed('/home');
-          }
-        },
-        title: isAdmin ? 'Verifikasi Perizinan' : 'Perizinan & Surat Izin',
-        subtitle: isAdmin ? 'Daftar Antrean & Otorisasi Izin Santri' : 'Pengajuan & Verifikasi Surat Izin',
+      appBar: AppBar(
+        backgroundColor: AppColors.emerald700,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        leading: BackButton(
+          color: Colors.white,
+          onPressed: () {
+            if (widget.onBack != null) {
+              widget.onBack!();
+            } else if (Navigator.of(context).canPop()) {
+              Navigator.of(context).pop();
+            } else {
+              Navigator.of(context).pushReplacementNamed('/home');
+            }
+          },
+        ),
+        title: Column(
+          children: [
+            Text(
+              isAdmin ? 'Verifikasi Perizinan' : 'Perizinan & Surat Izin',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              isAdmin ? 'Daftar Antrean & Otorisasi Izin Santri' : 'Pengajuan & Verifikasi Surat Izin',
+              style: const TextStyle(fontSize: 11, color: AppColors.gold300),
+            ),
+          ],
+        ),
+        centerTitle: true,
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.white),
+            tooltip: 'Segarkan Data',
             onPressed: _fetchData,
           ),
         ],

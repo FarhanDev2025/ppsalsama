@@ -207,8 +207,8 @@ export const GuruDashboardHome: React.FC<{ onNavigate: (tab: string) => void }> 
             <div style={{ color: '#fff', fontWeight: 700, fontSize: '0.95rem' }}>
               Presensi Mandiri Cepat Guru (GPS + Selfie)
             </div>
-            <div style={{ color: 'rgba(255,255,255,0.7)', fontSize: '0.78rem', marginTop: '2px' }}>
-              Validasi Geofencing &lt;50m • Kamera Web • Tersimpan ke PostgreSQL
+            <div style={{ color: 'rgba(255,255,255,0.78)', fontSize: '0.78rem', marginTop: '2px' }}>
+              Validasi Geofencing (Radius 250m — Opsional / Dalam Pengembangan) • Kamera Web • Tersimpan ke PostgreSQL
             </div>
           </div>
         </div>
@@ -267,15 +267,19 @@ export const GuruDashboardHome: React.FC<{ onNavigate: (tab: string) => void }> 
           <div style={{ display: 'flex', gap: '12px', marginTop: '20px', flexWrap: 'wrap' }}>
             <button
               onClick={() => onNavigate('presensi_santri')}
-              className="btn btn-primary"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '8px',
-                backgroundColor: 'var(--gold-500)',
-                color: '#064E3B',
+                background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+                color: '#ffffff',
                 fontWeight: 700,
-                border: 'none',
+                fontSize: '0.88rem',
+                padding: '10px 18px',
+                borderRadius: '10px',
+                border: '1px solid rgba(255, 255, 255, 0.35)',
+                boxShadow: '0 4px 12px rgba(245, 158, 11, 0.35)',
+                cursor: 'pointer',
               }}
             >
               <Clock size={16} />
@@ -470,10 +474,14 @@ export const GuruDashboardHome: React.FC<{ onNavigate: (tab: string) => void }> 
                     </div>
                     <div>
                       <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-main)' }}>
-                        {item.mapel || item.mata_pelajaran || 'Mata Pelajaran'}
+                        {item.mata_pelajaran_nama || item.mapel || item.mata_pelajaran || 'Mata Pelajaran'}
                       </div>
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                        {item.kelas || 'Semua Kelas'} • {item.jam || item.jam_mulai || '-'} • {item.ruangan || 'Ruang KBM'}
+                        {item.kelas_nama || item.kelas || 'Rombel Kelas'} •{' '}
+                        {item.jam_mulai && item.jam_selesai
+                          ? `${String(item.jam_mulai).slice(0, 5)}–${String(item.jam_selesai).slice(0, 5)} WIB`
+                          : item.jam || (item.jam_mulai ? `${String(item.jam_mulai).slice(0, 5)} WIB` : '-')}{' '}
+                        • {item.ruangan || 'Ruang KBM'}
                       </div>
                     </div>
                   </div>
