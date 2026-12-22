@@ -105,3 +105,12 @@ migrations/versions/__pycache__/
 tmp/
 temp/
 *.tmp
+
+# Archive drafts & interim reports (keep final artikel_sisfo_final.docx & draft_artikel_sisfo.md)
+docs/Addendum_*.docx
+docs/Arsip_*.docx
+docs/Master_*.docx
+docs/Penguatan_*.docx
+docs/Review_*.docx
+LAPORAN_*.md
+Laporan_*.md
